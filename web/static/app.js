@@ -97,12 +97,44 @@ function fileOf(item) {
 const activeKinds = () => state.kinds.filter((k) => k.status === "active");
 // A kind with a "document" field holds texts written in the app's editor.
 const docFieldOf = (kind) => kind?.fields.find((f) => f.type === "document") || null;
+function urlOf(item) {
+  const f = kindById(item.kind_id)?.fields.find((x) => x.type === "url");
+  return f ? item.fields?.[f.name] || null : null;
+}
+function localPathOf(item) {
+  const f = kindById(item.kind_id)?.fields.find((x) => x.type === "text" && x.name === "ローカルパス");
+  return f ? item.fields?.[f.name] || null : null;
+}
+const isDriveUrl = (u) => typeof u === "string" && /^https:\/\/(drive|docs)\.google\.com\//.test(u);
+async function copyText(text, msg = "パスをコピーしました") {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = h("textarea", { style: "position:fixed;opacity:0" }, text);
+    document.body.append(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  toast(msg);
+}
 // Where tapping an item goes: the reading screen for a file, the editor for a
-// document, else nowhere (the detail sheet opens).
+// document, else nowhere (external URL opens in a new tab via openItem).
 function openHref(item) {
   if (fileOf(item)) return `#read/${item.id}`;
   if (docFieldOf(kindById(item.kind_id))) return `#doc/${item.id}`;
   return null;
+}
+function openItem(item) {
+  const href = openHref(item);
+  if (href) return (location.hash = href);
+  const url = urlOf(item);
+  if (url) {
+    api(`/api/items/${item.id}/opened`, { method: "POST" }).catch(() => {});
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  openSheet(item);
 }
 const FILE_WORDS = { pdf: "PDF", html: "HTML", docx: "Word", md: "Markdown", txt: "テキスト",
   png: "画像", jpg: "画像", gif: "画像", webp: "画像" };
@@ -177,18 +209,39 @@ async function loadKinds() {
 
 // ── item row (shared by today and list) ──────────────────────────────────────
 
-function itemRow(item, { showKind = false, groupedBy = null } = {}) {
+function itemRow(item, { showKind = false, groupedBy = null, showBody = false, subTags = [], actions = [] } = {}) {
   const kind = kindById(item.kind_id);
   const due = dueInfo(item.due);
   const done = item.status === "done";
   const file = fileOf(item);
+  const url = urlOf(item);
+  const localPath = localPathOf(item);
   const href = openHref(item);
   const types = Object.fromEntries((kind?.fields || []).map((f) => [f.name, f.type]));
   const extras = Object.entries(item.fields || {})
-    .filter(([k, v]) => v !== null && v !== "" && v !== false && types[k] !== "file" && types[k] !== "document" && k !== groupedBy)
+    .filter(([k, v]) => v !== null && v !== "" && v !== false
+      && types[k] !== "file" && types[k] !== "document" && types[k] !== "url"
+      && k !== "ローカルパス" && k !== groupedBy)
     .map(([k, v]) => k === groupFieldOf(kind)?.name
       ? h("span", { class: "tag plain cat" }, optionMark(groupFieldOf(kind), v), v)
       : h("span", { class: "tag plain" }, v === true ? k : `${k}：${v}`));
+  const badge = file ? fileWord(file)
+    : href ? "文書"
+    : url ? (isDriveUrl(url) ? "Drive" : "リンク")
+    : localPath ? "ローカル" : null;
+  const rowActions = [...actions];
+  if (localPath && !href && !url) {
+    rowActions.push(h("button", {
+      class: "btn small", type: "button",
+      onclick: (e) => { e.stopPropagation(); copyText(localPath); },
+    }, "コピー"));
+  }
+  if (href || url) {
+    rowActions.push(h("button", {
+      class: "more", type: "button", "aria-label": "詳細", title: "詳細",
+      onclick: (e) => { e.stopPropagation(); openSheet(item); },
+    }, "⋯"));
+  }
   return h("li", { class: "row" + (done ? " is-done" : "") },
     h("input", {
       type: "checkbox", class: "check", checked: done, "aria-label": "完了",
@@ -198,19 +251,21 @@ function itemRow(item, { showKind = false, groupedBy = null } = {}) {
         showTab();
       },
     }),
-    // An item with a file or a document opens its screen; the sheet is one tap further.
-    h("div", { class: "main open", onclick: () => (href ? (location.hash = href) : openSheet(item)) },
+    // An item with a file, document, or URL opens its screen/tab; the sheet is one tap away.
+    h("div", { class: "main open", onclick: () => openItem(item) },
       h("span", { class: "title" }, item.pinned ? h("span", { class: "pin", "aria-label": "ピン" }, "★ ") : null, item.title,
-        file ? h("span", { class: "tag kind-of" }, fileWord(file)) : null,
-        !file && href ? h("span", { class: "tag kind-of" }, "文書") : null),
+        badge ? h("span", { class: "tag kind-of" }, badge) : null),
+      showBody && item.body ? h("div", { class: "update-body" }, item.body) : null,
       h("div", { class: "sub" },
         showKind && kind ? h("span", { class: "tag" }, kind.name) : null,
-        file && fileDate(item) ? h("span", {}, `${fileDate(item)}更新`) : null,
+        ...subTags,
+        (file || url || localPath) && fileDate(item) ? h("span", {}, `${fileDate(item)}更新`) : null,
         item.opened_at ? h("span", {}, `${dueInfo(item.opened_at).text.replace(/ .*/, "")}に開いた`) : null,
         due ? h("span", { class: `due ${due.cls}` }, due.text) : null,
         extras,
       ),
     ),
+    rowActions.length ? h("div", { class: "row-actions" }, ...rowActions) : null,
   );
 }
 
@@ -272,6 +327,28 @@ async function deleteEntry(e) {
   showTab();
 }
 
+async function ackItem(item) {
+  await api(`/api/items/${item.id}/ack`, { method: "POST", body: { ack: true } });
+  toast("確認済みにしました。確認画面から戻せます");
+  renderToday();
+}
+
+async function snoozeItem(item, days = 7) {
+  await api(`/api/items/${item.id}/snooze`, { method: "POST", body: { days } });
+  toast(`${days}日間見送りました。確認画面から戻せます`);
+  renderToday();
+}
+
+function updateTag(item) {
+  const actor = item.agent_actor && item.agent_actor !== "agent" ? item.agent_actor : "エージェント";
+  const at = item.agent_updated_at ? item.agent_updated_at.slice(5, 16).replace("T", " ") : "";
+  return h("span", { class: "tag plain" }, at ? `${actor} ${at}` : actor);
+}
+
+function staleTag(item) {
+  return h("span", { class: "tag warn" }, `${item.stale_days ?? 14}日更新なし`);
+}
+
 async function renderToday() {
   const todayStr = localDay(new Date());
   const now = new Date();
@@ -285,17 +362,22 @@ async function renderToday() {
     state.day === todayStr ? null : api(`/api/entries?day=${state.day}`),
   ]);
   state.today = today;
-  const list = entries ? entries.entries : today.entries;
-  fill($("entries"), list.map(entryRow), state.day === todayStr ? "まだ何も書いていません" : "この日のメモはありません");
-  $("entries-count").textContent = list.length ? `${list.length}件` : "";
 
-  const dueIds = new Set(today.due_soon.map((i) => i.id));
-  const tasks = today.open_tasks.filter((i) => !dueIds.has(i.id));
-  fill($("due-soon"), today.due_soon.map((i) => itemRow(i, { showKind: true })), "3日以内の期日はありません");
-  fill($("open-tasks"), tasks.map((i) => itemRow(i)), "未完了のタスクはありません");
-  // Shown only when some kind has a file field
-  const fileKind = activeKinds().find((k) => k.fields.some((f) => f.type === "file"));
-  const readKinds = activeKinds().filter((k) => k.fields.some((f) => f.type === "file" || f.type === "document"));
+  const updates = today.updates || [];
+  fill($("updates"), updates.map((i) => itemRow(i, {
+    showKind: true,
+    showBody: true,
+    subTags: [updateTag(i)],
+    actions: [h("button", {
+      class: "btn small", type: "button",
+      onclick: (e) => { e.stopPropagation(); ackItem(i); },
+    }, "✓ 確認")],
+  })), "新しい更新はありません");
+  $("updates-count").textContent = updates.length ? `${updates.length}件` : "";
+
+  // Shown when some kind has a file, document, or url field
+  const fileKind = activeKinds().find((k) => k.fields.some((f) => f.type === "file" || f.type === "url"));
+  const readKinds = activeKinds().filter((k) => k.fields.some((f) => f.type === "file" || f.type === "document" || f.type === "url"));
   $("reading-panel").hidden = !readKinds.length;
   fill($("reading"), today.reading.map((i) => itemRow(i, { showKind: readKinds.length > 1 })), "まだ資料はありません");
   $("reading-all").href = fileKind ? `#list/${encodeURIComponent(fileKind.id)}` : "#list";
@@ -314,8 +396,33 @@ async function renderToday() {
       location.hash = `#list/${encodeURIComponent(fileKind.id)}/${encodeURIComponent(jump.value === " " ? NO_GROUP : jump.value)}`;
     };
   }
+
+  const dueIds = new Set(today.due_soon.map((i) => i.id));
+  fill($("due-soon"), today.due_soon.map((i) => itemRow(i, { showKind: true })), "3日以内の期日はありません");
   $("due-count").textContent = today.due_soon.length ? `${today.due_soon.length}件` : "";
+
+  const stale = today.stale || [];
+  fill($("stale"), stale.map((i) => itemRow(i, {
+    showKind: true,
+    subTags: [staleTag(i)],
+    actions: [h("button", {
+      class: "btn small", type: "button",
+      onclick: (e) => { e.stopPropagation(); snoozeItem(i, 7); },
+    }, "7日見送る")],
+  })), "忘れかけの項目はありません");
+  $("stale-count").textContent = stale.length ? `${stale.length}件` : "";
+
+  const list = entries ? entries.entries : today.entries;
+  fill($("entries"), list.map(entryRow), state.day === todayStr ? "まだ何も書いていません" : "この日のメモはありません");
+  $("entries-count").textContent = list.length ? `${list.length}件` : "";
+  const unsorted = today.unsorted_count || 0;
+  $("unsorted-badge").textContent = state.day === todayStr && unsorted ? `未処理 ${unsorted}` : "";
+
+  const tasks = today.open_tasks.filter((i) => !dueIds.has(i.id));
+  fill($("open-tasks"), tasks.map((i) => itemRow(i)), "未完了のタスクはありません");
   $("tasks-count").textContent = tasks.length ? `${tasks.length}件` : "";
+  const taskKind = activeKinds().find((k) => k.name === "タスク");
+  $("tasks-all").href = taskKind ? `#list/${encodeURIComponent(taskKind.id)}` : "#list";
 }
 
 function autoGrow(ta) {
@@ -347,7 +454,7 @@ const NO_GROUP = "_none";
 function listRoute() {
   const [, kindId, group] = location.hash.slice(1).split("/").map((p) => p && decodeURIComponent(p));
   const kind = kindById(kindId) || null;
-  const landing = !!kind && !!groupFieldOf(kind) && kind.fields.some((f) => f.type === "file");
+  const landing = !!kind && !!groupFieldOf(kind) && kind.fields.some((f) => f.type === "file" || f.type === "url");
   return { kind, group: kind && group ? group : null, landing };
 }
 
@@ -391,6 +498,7 @@ async function renderList() {
     renderList();
   };
   $("kind-upload").hidden = !kind.fields.some((x) => x.type === "file");
+  $("kind-add-link").hidden = !kind.fields.some((x) => x.type === "url");
   $("cat-landing").hidden = !showLanding;
   $("list-panel").hidden = showLanding;
 
@@ -435,9 +543,21 @@ function renderCatLanding(kind, f, items, kindHref) {
       onkeydown: (e) => { if (e.key === "Enter") location.hash = href; },
     },
       h("div", { class: "cat-head" }, mark, h("span", { class: "cat-name" }, o || `${f.name}なし`), h("span", { class: "count" }, `${g.length}件`)),
-      h("ul", { class: "cat-peek" }, ...g.slice(0, 3).map((i) => h("li", {},
-        h("a", { href: openHref(i) || href, onclick: (e) => e.stopPropagation() }, i.pinned ? "★ " : "", i.title),
-        fileDate(i) ? h("span", { class: "peek-date" }, fileDate(i)) : null))),
+      h("ul", { class: "cat-peek" }, ...g.slice(0, 3).map((i) => {
+        const ihref = openHref(i);
+        const iurl = !ihref ? urlOf(i) : null;
+        return h("li", {},
+          h("a", {
+            href: ihref || iurl || href,
+            target: iurl ? "_blank" : null,
+            rel: iurl ? "noopener noreferrer" : null,
+            onclick: (e) => {
+              e.stopPropagation();
+              if (iurl) api(`/api/items/${i.id}/opened`, { method: "POST" }).catch(() => {});
+            },
+          }, i.pinned ? "★ " : "", i.title),
+          fileDate(i) ? h("span", { class: "peek-date" }, fileDate(i)) : null);
+      })),
       g.length > 3 ? h("div", { class: "cat-more" }, `ほか${g.length - 3}件`) : null,
       h("span", { class: "go", "aria-hidden": "true" }, "→"));
   });
@@ -522,8 +642,14 @@ async function uploadFiles(files) {
   const ff = kind?.fields.find((x) => x.type === "file");
   if (!ff || !files.length) return;
   const g = groupFieldOf(kind);
+  const sf = kind?.fields.find((x) => x.type === "choice" && x.name === "保管先" && x.options?.includes("ZzzMemo"));
   let added = 0;
   for (const file of files) {
+    if (file.size > 5 * 1024 * 1024) {
+      const mb = (file.size / (1024 * 1024)).toFixed(1);
+      toast(`${file.name} は ${mb} MB（5MB超）です。大容量は Google Drive 保管をおすすめします`);
+      await new Promise((r) => setTimeout(r, 1500));
+    }
     toast(`${file.name} を上げています…`);
     const res = await fetch(`/api/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
     if (res.status === 401) return (location.href = "/login");
@@ -533,7 +659,11 @@ async function uploadFiles(files) {
       await new Promise((r) => setTimeout(r, 2500));
       continue;
     }
-    const fields = { [ff.name]: data.id, ...(g && state.group ? { [g.name]: state.group } : {}) };
+    const fields = {
+      [ff.name]: data.id,
+      ...(g && state.group ? { [g.name]: state.group } : {}),
+      ...(sf ? { [sf.name]: "ZzzMemo" } : {}),
+    };
     await api("/api/items", { method: "POST", body: {
       kind: kind.id, title: file.name.replace(/\.[^.]+$/, ""), fields, file_at: localTime(file.lastModified) } });
     added++;
@@ -561,10 +691,29 @@ function fieldInput(f, value) {
     return h("div", { class: "field" }, h("span", {}, f.name),
       state.sheetItem ? h("a", { href: `#doc/${state.sheetItem.id}`, onclick: () => $("sheet").close() }, "文書を開く") : "");
   } else if (f.type === "file") {
-    // Files are uploaded by agents; the sheet only keeps the value and links to it.
+    // Files are uploaded via the upload button or agents; the sheet only keeps the value and links to it.
     return h("div", { class: "field" }, h("span", {}, f.name),
       h("input", { type: "hidden", name, value: value ?? "" }),
       value ? h("a", { href: `/files/${value}`, target: "_blank", rel: "noopener" }, "別のタブで開く") : "なし");
+  } else if (f.type === "url") {
+    input = h("input", { type: "url", name, value: value ?? "", placeholder: "https://..." });
+    const openBtn = h("button", {
+      class: "btn small", type: "button",
+      onclick: () => {
+        const u = input.value.trim();
+        if (u) window.open(u, "_blank", "noopener,noreferrer");
+      },
+    }, "開く ↗");
+    return h("label", { class: "field" }, h("span", {}, f.name),
+      h("div", { class: "url-field-row" }, input, openBtn));
+  } else if (f.type === "text" && f.name === "ローカルパス") {
+    input = h("input", { name, value: value ?? "", placeholder: "~/Documents/..." });
+    const copyBtn = h("button", {
+      class: "btn small", type: "button",
+      onclick: () => { if (input.value.trim()) copyText(input.value.trim()); },
+    }, "コピー");
+    return h("label", { class: "field" }, h("span", {}, f.name),
+      h("div", { class: "path-field-row" }, input, copyBtn));
   } else {
     input = h("input", { name, value: value ?? "" });
   }
@@ -586,7 +735,30 @@ function openSheet(item) {
   $("sheet-kind").replaceChildren(...activeKinds().map((k) =>
     h("option", { value: k.id, selected: k.id === item.kind_id }, k.name)));
   renderSheetFields(kind, item.fields || {});
+  $("sheet-toggle").hidden = false;
+  $("sheet-trash").hidden = false;
   $("sheet-toggle").textContent = item.status === "done" ? "未完了に戻す" : "完了にする";
+  $("sheet").returnValue = "";
+  $("sheet").showModal();
+}
+
+function openNewSheet(kind) {
+  state.sheetItem = null;
+  const form = $("sheet-form");
+  $("sheet-heading").textContent = `${kind.name}を追加`;
+  form.title.value = "";
+  form.body.value = "";
+  form.due.value = "";
+  $("sheet-kind").replaceChildren(...activeKinds().map((k) =>
+    h("option", { value: k.id, selected: k.id === kind.id }, k.name)));
+  const g = groupFieldOf(kind);
+  const initial = g && state.group ? { [g.name]: state.group } : {};
+  const uf = kind.fields.find((x) => x.type === "url");
+  const sf = kind.fields.find((x) => x.type === "choice" && x.name === "保管先");
+  if (uf && sf && sf.options?.includes("Google Drive")) initial[sf.name] = "Google Drive";
+  renderSheetFields(kind, initial);
+  $("sheet-toggle").hidden = true;
+  $("sheet-trash").hidden = true;
   $("sheet").returnValue = "";
   $("sheet").showModal();
 }
@@ -607,7 +779,21 @@ function readSheetFields(kind) {
 async function closeSheet(action) {
   const item = state.sheetItem;
   const form = $("sheet-form");
-  if (!item || action === "cancel" || !action) return;
+  if (action === "cancel" || !action) return;
+  if (!item) {
+    if (action !== "save") return;
+    const kind = kindById(form.kind.value);
+    const body = {
+      kind: kind.id,
+      title: form.title.value.trim(),
+      body: form.body.value,
+      due: form.due.value ? form.due.value + ":00" : null,
+      fields: readSheetFields(kind),
+    };
+    await api("/api/items", { method: "POST", body });
+    toast("追加しました");
+    return showTab();
+  }
   if (action === "trash") {
     await api(`/api/items/${item.id}`, { method: "PATCH", body: { status: "trashed" } });
     toast("ゴミ箱へ移しました。確認画面から戻せます");
@@ -847,6 +1033,10 @@ function logSummary(entry) {
   if (entry.op === "update" && entry.before && entry.after) {
     if (entry.before.status !== entry.after.status) detail += `（${word(entry.before.status)} → ${word(entry.after.status)}）`;
     if (entry.before.state !== entry.after.state) detail += `（${word(entry.before.state)} → ${word(entry.after.state)}）`;
+    if (entry.before.ack_at !== entry.after.ack_at) detail += entry.after.ack_at ? "（確認済み）" : "（確認解除）";
+    if (entry.before.snooze_until !== entry.after.snooze_until) {
+      detail += entry.after.snooze_until ? `（${entry.after.snooze_until}まで見送り）` : "（見送り解除）";
+    }
   }
   return { label: `${what}を${op}`, detail };
 }
@@ -1022,6 +1212,11 @@ $("doc-print").addEventListener("click", async () => {
   await saveDoc();
   if (w && state.docItem) w.location.href = `/api/items/${state.docItem.id}/document?print=1`;
 });
+$("kind-add-link").addEventListener("click", () => {
+  const k = kindById(state.kind);
+  if (k) openNewSheet(k);
+});
+$("tasks-all").addEventListener("click", (e) => e.stopPropagation());
 $("kind-upload").addEventListener("click", () => $("upload-input").click());
 $("upload-input").addEventListener("change", (e) => {
   uploadFiles([...e.target.files]);

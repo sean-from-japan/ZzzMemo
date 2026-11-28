@@ -29,12 +29,16 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime
+import glob
 import html
 import json
 import mimetypes
 import os
 import re
+import shutil
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -46,6 +50,7 @@ ACTOR = os.environ.get("ZZZMEMO_ACTOR", "agent")
 # Windows' MIME table has no web fonts, so inlined fonts became application/octet-stream.
 mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("font/woff", ".woff")
+SYNC_MAX_BYTES = 5 * 1024 * 1024
 
 TOOLS = []
 
@@ -98,8 +103,9 @@ def _entry(e: dict) -> dict:
 def _item(i: dict, kinds: Optional[dict] = None) -> dict:
     out = {k: i[k] for k in ("id", "title", "status", "due", "fields", "body", "entry_id")}
     out["pinned"] = bool(i.get("pinned"))
-    if i.get("file_at"):
-        out["file_at"] = i["file_at"]
+    for k in ("file_at", "updated_at", "ack_at", "snooze_until", "agent_updated_at", "agent_actor", "stale_days"):
+        if i.get(k) is not None:
+            out[k] = i[k]
     if kinds is not None:
         out["kind"] = kinds.get(i["kind_id"], i["kind_id"])
     return out
@@ -107,6 +113,53 @@ def _item(i: dict, kinds: Optional[dict] = None) -> dict:
 
 def _kind_names() -> dict:
     return {k["id"]: k["name"] for k in _req("GET", "/api/kinds")["kinds"]}
+
+
+def _drive_root() -> Optional[str]:
+    env = os.environ.get("ZZZMEMO_DRIVE_ROOT", "").strip()
+    if env:
+        p = os.path.abspath(os.path.expanduser(env))
+        return p if os.path.isdir(p) else None
+    found = [p for p in sorted(glob.glob(os.path.expanduser("~/Library/CloudStorage/GoogleDrive-*/My Drive")))
+             if os.path.isdir(p)]
+    return found[0] if len(found) == 1 else None
+
+
+def _drive_item_id(path: str) -> Optional[str]:
+    try:
+        r = subprocess.run(
+            ["xattr", "-p", "com.google.drivefs.item-id#S", path],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    val = r.stdout.strip()
+    return val or None
+
+
+def _drive_url_for_path(path: str, wait_sec: int = 0) -> Optional[str]:
+    deadline = time.monotonic() + max(0, wait_sec)
+    while True:
+        item_id = _drive_item_id(path)
+        if item_id:
+            if os.path.isdir(path):
+                return f"https://drive.google.com/drive/folders/{item_id}"
+            return f"https://drive.google.com/file/d/{item_id}/view"
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.5)
+
+
+def _display_path(path: str) -> str:
+    home = os.path.abspath(os.path.expanduser("~"))
+    ap = os.path.abspath(os.path.expanduser(path))
+    if ap == home:
+        return "~"
+    if ap.startswith(home + os.sep):
+        return "~" + ap[len(home):]
+    return ap
 
 
 # ── reading ───────────────────────────────────────────────────────────────────
@@ -151,15 +204,20 @@ def list_items(kind: Optional[str] = None, status: str = "open", q: Optional[str
 
 @tool
 def get_today() -> str:
-    """Today's lines, items due within 3 days, open tasks, and the number of
-    kinds waiting for approval."""
+    """Home screen summary: recent agent updates, pinned/recent reading items,
+    due_soon, stale reminders, today's entries, and pending counts."""
     t = _req("GET", "/api/today")
     names = _kind_names()
     return _out({
         "day": t["day"],
-        "entries": [_entry(e) for e in t["entries"]],
-        "due_soon": [_item(i, names) for i in t["due_soon"]],
-        "open_tasks": [_item(i, names) for i in t["open_tasks"]],
+        "updates": [_item(i, names) for i in t.get("updates", [])],
+        "reading": [_item(i, names) for i in t.get("reading", [])],
+        "due_soon": [_item(i, names) for i in t.get("due_soon", [])],
+        "stale": [_item(i, names) for i in t.get("stale", [])],
+        "entries": [_entry(e) for e in t.get("entries", [])],
+        "unsorted_count": t.get("unsorted_count", 0),
+        "open_task_count": t.get("open_task_count", len(t.get("open_tasks", []))),
+        "open_tasks": [_item(i, names) for i in t.get("open_tasks", [])],
         "kinds_waiting_for_approval": t["review"],
     })
 
@@ -238,6 +296,24 @@ def update_item(item_id: str, title: Optional[str] = None, status: Optional[str]
     return _out(_item(_req("PATCH", f"/api/items/{item_id}", changes)))
 
 
+@tool
+def ack_item(item_id: str, ack: bool = True) -> str:
+    """Mark an item acknowledged on the home screen (ack=true) or clear the
+    acknowledgement (ack=false). Does not alter updated_at."""
+    return _out(_item(_req("POST", f"/api/items/{item_id}/ack", {"ack": ack})))
+
+
+@tool
+def snooze_item(item_id: str, days: int = 7, until: Optional[str] = None,
+                clear: bool = False) -> str:
+    """Hide a stale reminder on the home screen for `days` days (default 7),
+    until an ISO date `until` (YYYY-MM-DD), or clear with clear=true."""
+    body: dict[str, Any] = {"days": days, "clear": clear}
+    if until is not None:
+        body["until"] = until
+    return _out(_item(_req("POST", f"/api/items/{item_id}/snooze", body)))
+
+
 # The server stores one file per item and serves it from an origin-less
 # sandbox, so files next to the page (KaTeX, a shared stylesheet, 図/*.svg)
 # would not load. add_file folds those local files into the page first.
@@ -299,23 +375,28 @@ def _inline_assets(html: str, base: str) -> str:
 
 @tool
 def add_file(path: str, title: str, kind: str = "資料", fields: Optional[dict] = None,
-             body: str = "") -> str:
-    """Upload a local file (max 25 MB) the user should read, such as a research
-    report or an English script, and file it as an item of a kind with a
-    "file" field. Accepted: HTML, PDF, PNG/JPEG/GIF/WebP images, Word (.docx),
-    Markdown (.md) and plain text (.txt); Word, Markdown and text are shown as
-    pages made from them, and the original can be downloaded. If an open item of that kind already has this
-    title, its file is replaced (the old file stays and the change can be
-    undone); otherwise a new item is created. HTML runs sandboxed and is shown
-    in the app's reading screen; `.slide` blocks get previous/next buttons.
-    Stylesheets, scripts, images and fonts that an HTML page loads from local
-    files by relative path (KaTeX, 図/*.svg) are folded into the uploaded page.
-    fields: values for the kind's other fields, e.g. {"分類": "調べごと"}."""
+             body: str = "", allow_large: bool = False) -> str:
+    """Upload a local file (recommended <= 5 MB; hard cap 25 MB with allow_large=true)
+    the user should read, such as a research report or an English script, and file it
+    as an item of a kind with a "file" field. Accepted: HTML, PDF, PNG/JPEG/GIF/WebP
+    images, Word (.docx), Markdown (.md) and plain text (.txt). If an open item of that
+    kind already has this title, its file is replaced; otherwise a new item is created."""
     path = os.path.expanduser(path)
     # checked before uploading, so a refused item leaves no stray file behind
     k, file_field = _file_kind(kind)
+    size = os.path.getsize(path)
+    if not allow_large and size > SYNC_MAX_BYTES:
+        mb = size / (1024 * 1024)
+        raise RuntimeError(
+            f"{os.path.basename(path)} is {mb:.1f} MB (> 5 MB). "
+            "Use add_external_file(copy_to_drive=True) for Google Drive storage, "
+            "or pass allow_large=True to upload directly (max 25 MB)."
+        )
     file_id, file_at = _upload(path)
     values = {**(fields or {}), file_field: file_id}
+    storage_field = next((f for f in k["fields"] if f["type"] == "choice" and f["name"] == "保管先"), None)
+    if storage_field and "ZzzMemo" in (storage_field.get("options") or []):
+        values.setdefault("保管先", "ZzzMemo")
     same = [i for i in _req("GET", "/api/items", query={"kind": k["id"], "q": title})["items"]
             if i["title"] == title]
     if same:
@@ -327,6 +408,94 @@ def add_file(path: str, title: str, kind: str = "資料", fields: Optional[dict]
     item = _req("POST", "/api/items", {"kind": k["id"], "title": title, "fields": values, "body": body,
                                        "file_at": file_at})
     return _out({"replaced": False, "item": _item(item)})
+
+
+def _copy_to_drive(src: str, subdir: Optional[str] = None) -> str:
+    root = _drive_root()
+    if not root:
+        raise RuntimeError("Google Drive folder not found; set ZZZMEMO_DRIVE_ROOT or pass a path inside Google Drive")
+    rel = os.path.join("Save", "ZzzMemo", subdir) if subdir else os.path.join("Save", "ZzzMemo")
+    dest_dir = os.path.join(root, rel)
+    os.makedirs(dest_dir, exist_ok=True)
+    base = os.path.basename(src)
+    dest = os.path.join(dest_dir, base)
+    if os.path.exists(dest):
+        if os.path.getsize(dest) == os.path.getsize(src) and int(os.path.getmtime(dest)) == int(os.path.getmtime(src)):
+            return dest
+        stem, ext = os.path.splitext(base)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        dest = os.path.join(dest_dir, f"{stem}_{stamp}{ext}")
+    shutil.copy2(src, dest)
+    return dest
+
+
+@tool
+def add_external_file(path: Optional[str] = None, title: Optional[str] = None, url: Optional[str] = None,
+                      storage: Optional[str] = None, kind: str = "資料", fields: Optional[dict] = None,
+                      body: str = "", copy_to_drive: bool = False, drive_subdir: Optional[str] = None,
+                      wait_for_drive_url: int = 10) -> str:
+    """Register a Google Drive or local file in ZzzMemo without uploading the binary to Fly.io.
+    If `path` is inside Google Drive (or copy_to_drive=true copies it to My Drive/Save/ZzzMemo),
+    reads the Drive item id from macOS DriveFS xattr (`com.google.drivefs.item-id#S`) and fills
+    the kind's `url` field, `保管先`, and `ローカルパス` when present."""
+    if not path and not url:
+        raise RuntimeError("specify path or url")
+    k = _kind(kind)
+    if k["status"] != "active":
+        raise RuntimeError(f"kind '{k['name']}' is {k['status']}; the user must approve it in the app first")
+    target_path = None
+    file_at = None
+    if path:
+        p = os.path.abspath(os.path.expanduser(path))
+        if not os.path.exists(p):
+            raise RuntimeError(f"not found: {path}")
+        target_path = _copy_to_drive(p, drive_subdir) if copy_to_drive else p
+        file_at = _file_at(target_path)
+        root = _drive_root()
+        in_drive = bool(root and os.path.commonpath([target_path, root]) == root)
+        if storage is None:
+            storage = "Google Drive" if in_drive else "ローカル"
+        if url is None and in_drive:
+            url = _drive_url_for_path(target_path, wait_sec=wait_for_drive_url if copy_to_drive else 0)
+        if not title:
+            title = os.path.splitext(os.path.basename(target_path))[0].replace("_", " ")
+    else:
+        if storage is None and url and re.match(r"^https://(drive|docs)\.google\.com/", url):
+            storage = "Google Drive"
+        if not title:
+            title = url
+
+    values = dict(fields or {})
+    url_field = next((f["name"] for f in k["fields"] if f["type"] == "url"), None)
+    if url:
+        if not url_field:
+            raise RuntimeError(f"kind '{k['name']}' has no url field; propose one with propose_kind_change")
+        values.setdefault(url_field, url)
+    if target_path:
+        path_field = next((f["name"] for f in k["fields"] if f["type"] == "text" and f["name"] == "ローカルパス"), None)
+        if path_field:
+            values.setdefault(path_field, _display_path(target_path))
+    if storage:
+        storage_field = next((f for f in k["fields"] if f["type"] == "choice" and f["name"] == "保管先"), None)
+        if storage_field and storage in (storage_field.get("options") or []):
+            values.setdefault("保管先", storage)
+
+    same = [i for i in _req("GET", "/api/items", query={"kind": k["id"], "q": title})["items"]
+            if i["title"] == title]
+    if same:
+        changes: dict[str, Any] = {"fields": values}
+        if file_at:
+            changes["file_at"] = file_at
+        if body:
+            changes["body"] = body
+        item = _req("PATCH", f"/api/items/{same[0]['id']}", changes)
+        replaced = True
+    else:
+        item = _req("POST", "/api/items", {"kind": k["id"], "title": title, "fields": values,
+                                           "body": body, "file_at": file_at})
+        replaced = False
+    return _out({"replaced": replaced, "item": _item(item),
+                 "drive_url_pending": bool(storage == "Google Drive" and not url)})
 
 
 @tool
@@ -396,19 +565,10 @@ def _title_and_category(path: str) -> tuple:
 
 @tool
 def sync_folder(folder: str = "~/myLife/reports", kind: str = "資料",
-                default_category: str = "調べごと") -> str:
-    """Bring the HTML and PDF files directly in a local folder into a kind
-    with a file field (default: ~/myLife/reports into 資料). Safe to run
-    again: unchanged files are skipped.
-    - New file: a new item titled by the page's <title> (a PDF: its file
-      name), 分類 from <meta name="zzzmemo-category" content="お金"> or
-      default_category. content="skip" keeps a page out.
-    - Changed file: the file of the item made from it is replaced; its
-      status and 分類 stay. The title follows a changed <title>.
-    - The first time a file is seen, an item with the same title is taken
-      as its item, and not uploaded again if its date matches the file.
-    - Deleted file: its item is marked done (not trashed).
-    A PDF next to an HTML file of the same name is its copy and is skipped."""
+                default_category: str = "調べごと", max_bytes: int = SYNC_MAX_BYTES) -> str:
+    """Bring the HTML and PDF files directly in a local folder (<= 5 MB by default)
+    into a kind with a file field (default: ~/myLife/reports into 資料). Safe to run
+    again: unchanged files are skipped and oversized files are listed in `too_large`."""
     folder = os.path.abspath(os.path.expanduser(folder))
     try:
         with open(SYNC_STATE, encoding="utf-8") as fh:
@@ -425,14 +585,17 @@ def sync_folder(folder: str = "~/myLife/reports", kind: str = "資料",
         if ext == ".pdf" and any(os.path.isfile(os.path.join(folder, stem + e)) for e in (".html", ".htm")):
             continue
         local[name] = os.path.join(folder, name)
-    done = {"added": [], "replaced": [], "retitled": [], "marked_done": [], "skipped": [], "unchanged": 0}
-    items = k = file_field = choice = None  # fetched only when something changed
+    done = {"added": [], "replaced": [], "retitled": [], "marked_done": [],
+            "skipped": [], "too_large": [], "unchanged": 0}
+    items = k = file_field = choice = storage_field = None  # fetched only when something changed
 
     def load():
-        nonlocal items, k, file_field, choice
+        nonlocal items, k, file_field, choice, storage_field
         if items is None:
             k, file_field = _file_kind(kind)
             choice = next((f for f in k["fields"] if f["type"] == "choice"), None)
+            storage_field = next((f for f in k["fields"] if f["type"] == "choice" and f["name"] == "保管先"
+                                  and "ZzzMemo" in (f.get("options") or [])), None)
             items = {i["id"]: i for i in _req("GET", "/api/items", query={"kind": k["id"], "status": "all"})["items"]}
 
     def save():
@@ -445,6 +608,9 @@ def sync_folder(folder: str = "~/myLife/reports", kind: str = "資料",
         mtime, size = _file_at(path), os.path.getsize(path)
         if prev and not prev.get("gone") and prev["mtime"] == mtime and prev["size"] == size:
             done["unchanged"] += 1
+            continue
+        if size > max_bytes:
+            done["too_large"].append({"name": name, "mb": round(size / (1024 * 1024), 2)})
             continue
         title, category = _title_and_category(path)
         if category == "skip":
@@ -478,6 +644,8 @@ def sync_folder(folder: str = "~/myLife/reports", kind: str = "資料",
                 pick = category if category in options else default_category
                 if pick in options:
                     values[choice["name"]] = pick
+            if storage_field:
+                values[storage_field["name"]] = "ZzzMemo"
             item = _req("POST", "/api/items", {"kind": k["id"], "title": title, "fields": values,
                                                "file_at": file_at})
             done["added"].append(title)
@@ -504,7 +672,7 @@ def propose_kind(name: str, fields: Optional[list] = None) -> str:
     fields: [{"name": "著者", "type": "text"}, {"name": "状態", "type":
     "choice", "options": ["未読", "読了"]}]; types: text, date, choice,
     number, bool, file (a file uploaded with add_file), document (a text
-    written in the app's editor, Markdown; see export_document)."""
+    written in the app's editor, Markdown; see export_document), url (an external HTTP/HTTPS link)."""
     k = _req("POST", "/api/kinds", {"name": name, "fields": fields or []})
     return _out({key: k[key] for key in ("id", "name", "status", "fields")})
 

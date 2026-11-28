@@ -18,7 +18,7 @@ ZzzMemo は、人が1行ずつ書き、AIエージェントが後から仕分け
 | `web/routers/api.py` | REST API と、本人／エージェントで許す操作の区別 |
 | `web/static/` | `index.html`（CSS込み）、`app.js`、`manifest.json`、`sw.js`（キャッシュしない）、`slide_paging.js`（資料のHTMLに埋め込むスライド送り）、`page_storage.js`（資料のHTMLの先頭に埋め込む `localStorage` の代わり） |
 | `core/documents.py` | Word・Markdown・テキストのファイルを読むページにする。アプリで書いた文書（Markdown）をページとWordのファイルにする |
-| `mcp_server.py` | エージェント用の20ツール（`sync_folder` は手元のフォルダの資料をまとめて入れる。送った内容は `~/.local/state/zzzmemo/sync.json` に覚える）。引数なしでMCPサーバー、`call <tool> '<json>'` でCLI |
+| `mcp_server.py` | エージェント用のツール群（`get_today`, `ack_item`, `snooze_item`, `add_file`, `add_external_file`, `sync_folder` 等。`sync_folder` の記録は `~/.local/state/zzzmemo/sync.json`）。引数なしでMCPサーバー、`call <tool> '<json>'` でCLI |
 | `migrate_v1.py` | 第1版の表から一度だけ移す（本番では2026-11-19に実行済み） |
 | `tests/` | `python -m pytest tests` |
 
@@ -45,7 +45,8 @@ fly secrets list --app zzzmemo   # 名前だけ出る
 - **列を足すときは `_ADDED_COLS` に書く。** `init()` が既存のDBに列を足し、取り消しは古い記録に無い列を既定値で補う。書かないと、それまでの変更が取り消せなくなる
 - **エージェントは種類を変えられないが、変更を提案できる**（`POST /api/kinds/{id}/proposal`、`kinds.proposed_fields`）。承認すると `fields` に入る
 - **提案の承認と却下は画面とCLIで同じAPI**（`POST /api/kinds/{id}/decision`、ツールは `list_proposals`・`decide_proposal`）。エージェントは本人に頼まれたときだけ承認する。記録には決めた者（`human` かエージェントの名前）が残る。画面でしかできない操作を新しく作らない（2026-11-21の本人の指示）
-- **ファイルはHTML・PDF・画像（PNG・JPEG・GIF・WebP）・Word（.docx）・Markdown・テキストで25MBまで。** 拡張子と中身の先頭を照らし、合わなければ断る。Word・Markdown・テキストは `/files/{id}` で読むページに変えて返し（CSPの `sandbox` でスクリプトなし）、`?download=1` で元のファイルを返す。本人は一覧の「＋ ファイル」かドラッグで上げ、エージェントは `add_file` で上げる（同じAPI）
+- **ファイルはHTML・PDF・画像（PNG・JPEG・GIF・WebP）・Word（.docx）・Markdown・テキストで25MBまで（推奨・自動同期上限は5MB）。** 5MB超のファイルやアーカイブは Google Drive / ローカルに分離し、`url` 型の `外部URL` や `ローカルパス` としてメタデータ登録する（`add_external_file` は macOS DriveFS の拡張属性 `com.google.drivefs.item-id#S` から Drive URL を自動取得する）。
+- **ホーム画面（`#today`）と更新確認・再浮上。** ホームの主役は「1行入力欄」「エージェント更新サマリー＋資料」「リマインド（期日近い＋14日以上動きがない項目）」。「今日のメモ」「未完了のタスク」は下部の折りたたみへ移す。「確認済み（`POST /api/items/{id}/ack`・`ack_item`）」と「7日見送り（`POST /api/items/{id}/snooze`・`snooze_item`）」は `updated_at` を変えず `_write` 経由で `change_log` に記録する。
 - **アプリで書く文書は、種類の `document` 型の項目に入れる**（Markdown、1MBまで）。行を押すと `#doc/<項目のid>` の書く画面が開き、保存した内容から作ったページを横に出す。PDFはブラウザの印刷で作り、Wordは `GET /api/items/{id}/document.docx`（ツールは `export_document`）。生のHTMLは文字として出すので、文書にスクリプトは入らない
 - **ファイルの項目の日付は `items.file_at`。** `add_file` が上げる前のファイルの更新日時を入れ、画面は「8月29日更新」と出す。項目の作成日（上げた日）とは別
 - **種類はデータ。** 画面とAPIの検査は `kinds.fields` の定義から作る。種類ごとのコードを足さない

@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import urllib.parse
 import uuid
 import zipfile
 from contextlib import contextmanager
@@ -28,8 +29,9 @@ KIND_STATUSES = {"active", "proposed", "rejected"}
 ITEM_STATUSES = {"open", "done", "trashed"}
 # "document": a text written in the app's editor (Markdown), shown as a page
 # and exported as a Word file
-FIELD_TYPES = {"text", "date", "choice", "number", "bool", "file", "document"}
+FIELD_TYPES = {"text", "date", "choice", "number", "bool", "file", "document", "url"}
 MAX_DOCUMENT_BYTES = 1024 * 1024
+SYNC_MAX_BYTES = 5 * 1024 * 1024
 
 # Files (reports, scripts) live next to the DB, not in it: the change log keeps
 # whole rows, so a file inside a row would be copied into the log on every edit.
@@ -110,6 +112,7 @@ CREATE TABLE IF NOT EXISTS change_log (
     after TEXT,
     undone INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS change_log_row ON change_log(table_name, row_id);
 """
 
 _IMPORTANCE = {"name": "重要度", "type": "choice", "options": ["高", "中", "低"]}
@@ -131,7 +134,13 @@ _JSON_COLS = {"fields", "proposed_fields"}
 _ADDED_COLS = {
     # file_at: when the item's file was last changed before it was uploaded
     # (its modified time on the agent's machine), shown as the document's date
-    "items": {"pinned": ("INTEGER NOT NULL DEFAULT 0", 0), "file_at": ("TEXT", None)},
+    "items": {
+        "pinned": ("INTEGER NOT NULL DEFAULT 0", 0),
+        "file_at": ("TEXT", None),
+        "agent_updated_at": ("TEXT", None),
+        "ack_at": ("TEXT", None),
+        "snooze_until": ("TEXT", None),
+    },
     "kinds": {"proposed_fields": ("TEXT", None), "main": ("INTEGER NOT NULL DEFAULT 0", 0)},
 }
 _TABLES = {"entries", "kinds", "items"}
@@ -439,6 +448,10 @@ def _check_values(kind: dict, values: dict) -> None:
             if len(v.encode()) > MAX_DOCUMENT_BYTES:
                 raise Invalid(f"document '{name}' is larger than 1 MB")
             ok = True
+        if t == "url" and isinstance(v, str):
+            p = urllib.parse.urlparse(v)
+            if p.scheme in ("http", "https") and p.netloc:
+                ok = True
         if not ok:
             raise Invalid(f"bad value for field '{name}' ({t}): {v!r}")
 
@@ -519,7 +532,9 @@ def add_item(data: dict, actor: str) -> dict:
               "body": data.get("body") or "", "fields": values, "status": "open",
               "due": data.get("due"), "entry_id": data.get("entry_id"),
               "created_at": now, "updated_at": now, "completed_at": None, "pinned": 0,
-              "file_at": data.get("file_at")}
+              "file_at": data.get("file_at"),
+              "agent_updated_at": now if actor not in ("human", "system") else None,
+              "ack_at": None, "snooze_until": None}
         _write(conn, actor, "items", "create", None, it)
     return it
 
@@ -545,11 +560,43 @@ def update_item(item_id: str, changes: dict, actor: str) -> dict:
         elif "fields" in changes:
             after["fields"] = {**before["fields"], **changes["fields"]}
         _check_values(kind, after["fields"])
+        now = _now()
         if after["status"] == "done" and before["status"] != "done":
-            after["completed_at"] = _now()
+            after["completed_at"] = now
         elif after["status"] != "done":
             after["completed_at"] = None
-        after["updated_at"] = _now()
+        if actor not in ("human", "system") and after["status"] == "open":
+            if any(after.get(k) != before.get(k) for k in ("title", "body", "fields", "due", "file_at", "kind_id")):
+                after["agent_updated_at"] = now
+        after["updated_at"] = now
+        _write(conn, actor, "items", "update", before, after)
+    return after
+
+
+def ack_item(item_id: str, actor: str, ack: bool = True) -> dict:
+    """Mark an item acknowledged on the home screen (or clear the mark).
+    Does not touch updated_at so stale-item age stays accurate."""
+    with _tx() as conn:
+        before = _get(conn, "items", item_id)
+        after = {**before, "ack_at": _now() if ack else None}
+        _write(conn, actor, "items", "update", before, after)
+    return after
+
+
+def snooze_item(item_id: str, actor: str, days: int = 7, until: str | None = None, clear: bool = False) -> dict:
+    """Hide a stale reminder until `until` (or `days` ahead). Does not touch updated_at."""
+    if clear:
+        target = None
+    elif until is not None:
+        _check_day(until)
+        target = until
+    else:
+        if isinstance(days, bool) or not isinstance(days, int) or not (1 <= days <= 365):
+            raise Invalid("days must be between 1 and 365")
+        target = (date.today() + timedelta(days=days)).isoformat()
+    with _tx() as conn:
+        before = _get(conn, "items", item_id)
+        after = {**before, "snooze_until": target}
         _write(conn, actor, "items", "update", before, after)
     return after
 
@@ -650,14 +697,16 @@ def set_page_state(item_id: str, data: dict) -> None:
 
 
 def reading(limit: int = 6) -> list[dict]:
-    """Open items that hold a file or a written document: pinned first, then
-    the most recently opened, then the newest. Each row carries `opened_at`."""
-    file_field = {}
+    """Open items that hold a file, document, URL, or local path: pinned first,
+    then the most recently opened, then the newest. Each row carries `opened_at`."""
+    read_fields: dict[str, list[str]] = {}
     for k in list_kinds("active"):
-        f = next((f for f in k["fields"] if f["type"] in ("file", "document")), None)
-        if f:
-            file_field[k["id"]] = f["name"]
-    ids = list(file_field)
+        names = [f["name"] for f in k["fields"]
+                 if f["type"] in ("file", "document", "url")
+                 or (f["type"] == "text" and f["name"] == "ローカルパス")]
+        if any(f["type"] in ("file", "document", "url") for f in k["fields"]):
+            read_fields[k["id"]] = names
+    ids = list(read_fields)
     if not ids:
         return []
     with _tx() as conn:
@@ -668,17 +717,100 @@ def reading(limit: int = 6) -> list[dict]:
             ids,
         )
         items = [_row(r) for r in rows]
-    return [i for i in items if i["fields"].get(file_field[i["kind_id"]])][:limit]
+    return [i for i in items if any(i["fields"].get(n) for n in read_fields[i["kind_id"]])][:limit]
 
 
-def today(days_ahead: int = 3) -> dict:
+def recent_agent_updates(days: int = 7, limit: int = 8) -> list[dict]:
+    """Open items created or updated by an agent within `days` days that have
+    not been acknowledged since that update."""
+    cutoff = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
+    sql = """
+    WITH latest_agent AS (
+        SELECT row_id, at, actor,
+               ROW_NUMBER() OVER (PARTITION BY row_id ORDER BY id DESC) AS rn
+        FROM change_log
+        WHERE table_name='items'
+          AND actor NOT IN ('human', 'system')
+          AND undone=0
+          AND (
+              op='create'
+              OR (op='update' AND COALESCE(json_extract(before, '$.updated_at'), '') != COALESCE(json_extract(after, '$.updated_at'), ''))
+          )
+    )
+    SELECT items.*, opened.at AS opened_at,
+           COALESCE(items.agent_updated_at, latest_agent.at) AS eff_agent_at,
+           COALESCE(latest_agent.actor, 'agent') AS agent_actor
+    FROM items
+    LEFT JOIN opened ON opened.item_id = items.id
+    LEFT JOIN latest_agent ON latest_agent.row_id = items.id AND latest_agent.rn = 1
+    WHERE items.status = 'open'
+      AND COALESCE(items.agent_updated_at, latest_agent.at) IS NOT NULL
+      AND COALESCE(items.agent_updated_at, latest_agent.at) >= ?
+      AND (items.ack_at IS NULL OR items.ack_at < COALESCE(items.agent_updated_at, latest_agent.at))
+    ORDER BY eff_agent_at DESC, items.updated_at DESC
+    LIMIT ?
+    """
+    with _tx() as conn:
+        rows = conn.execute(sql, (cutoff, limit)).fetchall()
+    out = []
+    for r in rows:
+        d = _row(r)
+        d["agent_updated_at"] = d.pop("eff_agent_at")
+        out.append(d)
+    return out
+
+
+def stale_items(stale_days: int = 14, due_horizon: str | None = None, limit: int = 5,
+                kinds: tuple[str, ...] = ("タスク", "メモ", "欲しい物")) -> list[dict]:
+    """Open items of `kinds` with no update for `stale_days` days, excluding items
+    already in due_soon or snoozed past today."""
+    if not kinds:
+        return []
+    cutoff = (datetime.now() - timedelta(days=stale_days)).isoformat(timespec="seconds")
+    today_str = date.today().isoformat()
+    placeholders = ",".join("?" * len(kinds))
+    sql = (
+        "SELECT items.*, opened.at AS opened_at FROM items"
+        " JOIN kinds ON kinds.id = items.kind_id"
+        " LEFT JOIN opened ON opened.item_id = items.id"
+        f" WHERE items.status = 'open' AND kinds.name IN ({placeholders})"
+        " AND items.updated_at < ?"
+        " AND (items.snooze_until IS NULL OR items.snooze_until <= ?)"
+    )
+    args: list = [*kinds, cutoff, today_str]
+    if due_horizon:
+        sql += " AND (items.due IS NULL OR items.due >= ?)"
+        args.append(due_horizon)
+    sql += " ORDER BY items.updated_at ASC LIMIT ?"
+    args.append(limit)
+    now_dt = datetime.now()
+    with _tx() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    out = []
+    for r in rows:
+        d = _row(r)
+        try:
+            upd = datetime.fromisoformat(d["updated_at"])
+            d["stale_days"] = max(0, (now_dt.date() - upd.date()).days)
+        except (TypeError, ValueError):
+            d["stale_days"] = stale_days
+        out.append(d)
+    return out
+
+
+def today(days_ahead: int = 3, update_days: int = 7, stale_days: int = 14, stale_limit: int = 5) -> dict:
     d = date.today()
     horizon = (d + timedelta(days=days_ahead + 1)).isoformat()
+    open_tasks = list_items(kind="タスク", status="open")
     return {
         "day": d.isoformat(),
         "entries": list_entries(day=d.isoformat()),
+        "unsorted_count": len(list_entries(state="new")),
+        "updates": recent_agent_updates(days=update_days),
         "due_soon": list_items(status="open", due_before=horizon),
-        "open_tasks": list_items(kind="タスク", status="open"),
+        "stale": stale_items(stale_days=stale_days, due_horizon=horizon, limit=stale_limit),
+        "open_tasks": open_tasks,
+        "open_task_count": len(open_tasks),
         "reading": reading(),
         "review": len(list_kinds(status="proposed"))
         + sum(1 for k in list_kinds("active") if k["proposed_fields"] is not None),

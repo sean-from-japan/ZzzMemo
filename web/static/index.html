@@ -76,10 +76,25 @@ section.view.on{display:block}
 .btn.small{min-height:34px;padding:0 12px;font-size:.85rem;border-radius:10px}
 
 /* Content grid */
-.grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;padding-top:12px;padding-bottom:64px;align-items:start}
+.grid{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:24px;padding-top:12px;padding-bottom:24px;align-items:start}
 @media (max-width:860px){.grid{grid-template-columns:minmax(0,1fr)}}
 .panel{background:var(--bg);border:1px solid var(--line);border-radius:16px;overflow:hidden}
 .panel+.panel{margin-top:24px}
+.update-body{margin-top:4px;font-size:.86rem;color:var(--muted);line-height:1.5;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-line}
+.row-actions{display:flex;align-items:center;gap:4px;flex-shrink:0}
+.home-folds{display:grid;gap:14px;padding-bottom:64px}
+details.fold{overflow:hidden}
+summary.fold-head{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:13px 18px;font-weight:700;font-size:.92rem;user-select:none}
+summary.fold-head::-webkit-details-marker{display:none}
+summary.fold-head::before{content:"▸";color:var(--faint);font-size:.85rem;transition:transform .15s ease}
+details.fold[open]>summary.fold-head::before{transform:rotate(90deg)}
+details.fold[open]>summary.fold-head{border-bottom:1px solid var(--line)}
+.fold-head .count{color:var(--faint);font-size:.84rem;font-weight:600;font-variant-numeric:tabular-nums}
+.fold-head .tools{margin-left:auto;display:flex;align-items:center;gap:6px;font-weight:600;font-size:.84rem}
+.fold-subhead{display:flex;align-items:center;justify-content:space-between;padding:6px 18px;border-bottom:1px solid var(--line);background:var(--side);font-size:.82rem;color:var(--muted)}
+.fold-subhead .tools{display:flex;align-items:center;gap:4px}
+.url-field-row,.path-field-row{display:flex;gap:8px;align-items:center}
+.url-field-row input,.path-field-row input{flex:1;min-width:0}
 .panel-head{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
 .panel-head h2{font-size:.95rem;margin:0;font-weight:700}
 .panel-head .count{color:var(--faint);font-size:.85rem;font-variant-numeric:tabular-nums}
@@ -138,7 +153,9 @@ ul.rows{list-style:none;margin:0;padding:0}
 .page-head{padding:40px 0 8px}
 .page-head h1{font-size:clamp(1.6rem,4vw,2.2rem);margin:0;font-weight:800;letter-spacing:-.01em}
 .page-head p{margin:4px 0 0;color:var(--muted)}
-#list .page-head{display:flex;align-items:center;gap:8px;transition:padding .2s ease}
+#list .page-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px;transition:padding .2s ease}
+#list-title{margin-right:auto}
+@media (max-width:640px){#list .page-head h1{font-size:1.3rem}}
 .back{display:inline-grid;place-items:center;width:40px;height:40px;border-radius:12px;color:var(--fg);text-decoration:none;font-size:1.3rem;margin-left:-8px}
 .back:hover{background:var(--raise)}
 .kind-nav.stuck .page-head{padding:8px 0 4px}
@@ -301,9 +318,39 @@ body.reading header.top{display:none}
     </div></div>
 
     <div class="wrap grid">
-      <div class="panel">
-        <div class="panel-head">
-          <h2 id="day-label"></h2><span class="count" id="entries-count"></span>
+      <div>
+        <div class="panel" id="updates-panel">
+          <div class="panel-head"><h2>エージェントの更新・調査結果</h2><span class="count" id="updates-count"></span></div>
+          <ul class="rows" id="updates"></ul>
+        </div>
+        <div class="panel" id="reading-panel" hidden>
+          <div class="panel-head"><h2>資料</h2><span class="count">ピン・最近開いた順</span>
+            <div class="tools"><a href="#list" class="today-link" id="reading-all">すべて</a></div></div>
+          <div class="jump-bar"><select id="reading-jump" aria-label="分類を選んで一覧へ"></select></div>
+          <ul class="rows" id="reading"></ul>
+        </div>
+      </div>
+      <div>
+        <div class="panel" id="due-panel">
+          <div class="panel-head"><h2>期日が近いもの</h2><span class="count" id="due-count"></span></div>
+          <ul class="rows" id="due-soon"></ul>
+        </div>
+        <div class="panel" id="stale-panel">
+          <div class="panel-head"><h2>忘れかけのリマインド</h2><span class="count" id="stale-count"></span></div>
+          <ul class="rows" id="stale"></ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="wrap home-folds">
+      <details class="panel fold" id="fold-entries">
+        <summary class="fold-head">
+          <span id="day-label">今日のメモ</span>
+          <span class="count" id="entries-count"></span>
+          <span class="badge" id="unsorted-badge"></span>
+        </summary>
+        <div class="fold-subhead">
+          <span id="day-sub-label">書いた行の履歴</span>
           <div class="tools">
             <a href="#today" class="today-link" id="day-today" hidden>今日へ</a>
             <button type="button" class="icon-btn" id="day-prev" aria-label="前の日">‹</button>
@@ -311,23 +358,16 @@ body.reading header.top{display:none}
           </div>
         </div>
         <ul class="rows" id="entries"></ul>
-      </div>
-      <div>
-        <div class="panel" id="reading-panel" hidden>
-          <div class="panel-head"><h2>資料</h2><span class="count">ピン・最近開いた順</span>
-            <div class="tools"><a href="#list" class="today-link" id="reading-all">すべて</a></div></div>
-          <div class="jump-bar"><select id="reading-jump" aria-label="分類を選んで一覧へ"></select></div>
-          <ul class="rows" id="reading"></ul>
-        </div>
-        <div class="panel">
-          <div class="panel-head"><h2>期日が近いもの</h2><span class="count" id="due-count"></span></div>
-          <ul class="rows" id="due-soon"></ul>
-        </div>
-        <div class="panel">
-          <div class="panel-head"><h2>未完了のタスク</h2><span class="count" id="tasks-count"></span></div>
-          <ul class="rows" id="open-tasks"></ul>
-        </div>
-      </div>
+      </details>
+
+      <details class="panel fold" id="fold-tasks">
+        <summary class="fold-head">
+          <span>未完了のタスク</span>
+          <span class="count" id="tasks-count"></span>
+          <span class="tools"><a href="#list" class="today-link" id="tasks-all">一覧で開く →</a></span>
+        </summary>
+        <ul class="rows" id="open-tasks"></ul>
+      </details>
     </div>
   </section>
 
@@ -346,7 +386,8 @@ body.reading header.top{display:none}
           <a class="back" href="#list" id="kind-back" aria-label="種類を選び直す">←</a>
           <h1 id="list-title">一覧</h1>
           <button class="icon-btn" type="button" id="kind-main-toggle"></button>
-          <button class="btn small" type="button" id="kind-upload" hidden title="PDF・画像・Word・Markdown・テキスト・HTML（25MBまで）。ここにドラッグしても追加できます">＋ ファイル</button>
+          <button class="btn small" type="button" id="kind-add-link" hidden title="Google Drive やローカルの資料リンクを登録します">＋ 外部リンク</button>
+          <button class="btn small" type="button" id="kind-upload" hidden title="PDF・画像・Word・Markdown・テキスト・HTML（5MB以下推奨、25MBまで）。ここにドラッグしても追加できます">＋ ファイル</button>
           <input type="file" id="upload-input" multiple hidden
             accept=".pdf,.html,.htm,.docx,.md,.txt,.png,.jpg,.jpeg,.gif,.webp,application/pdf,image/png,image/jpeg,image/gif,image/webp">
         </div>

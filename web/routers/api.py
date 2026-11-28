@@ -231,6 +231,26 @@ def post_opened(item_id: str):
     return {"ok": True}
 
 
+class AckBody(BaseModel):
+    ack: bool = True
+
+
+@router.post("/api/items/{item_id}/ack")
+def post_ack(item_id: str, body: AckBody, request: Request):
+    return _call(db.ack_item, item_id, _actor(request), body.ack)
+
+
+class SnoozeBody(BaseModel):
+    days: int = 7
+    until: Optional[str] = None
+    clear: bool = False
+
+
+@router.post("/api/items/{item_id}/snooze")
+def post_snooze(item_id: str, body: SnoozeBody, request: Request):
+    return _call(db.snooze_item, item_id, _actor(request), body.days, body.until, body.clear)
+
+
 @router.patch("/api/items/{item_id}")
 def patch_item(item_id: str, body: ItemPatch, request: Request):
     return _call(db.update_item, item_id, _changes(body), _actor(request))
@@ -352,8 +372,9 @@ def get_document_docx(item_id: str):
 
 
 @router.get("/api/today")
-def get_today():
-    return db.today()
+def get_today(days_ahead: int = 3, update_days: int = 7, stale_days: int = 14, stale_limit: int = 5):
+    return db.today(days_ahead=days_ahead, update_days=update_days,
+                    stale_days=stale_days, stale_limit=stale_limit)
 
 
 @router.get("/api/log")

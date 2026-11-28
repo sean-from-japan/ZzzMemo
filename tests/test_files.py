@@ -362,6 +362,6 @@ def test_sync_folder_adds_once_replaces_changes_and_marks_deleted_done(client, t
     assert sorted(out["marked_done"]) == ["bag notes", "前に上げた & 資料"]
     assert client.get(f"/api/items/{old_id}").json()["status"] == "done"
     assert sync() == {"added": [], "replaced": [], "retitled": [], "marked_done": [], "skipped": ["private.html"],
-                      "unchanged": 1}
+                      "too_large": [], "unchanged": 1}
     # the change is recorded under the agent's name
     assert client.get("/api/log").json()["log"][0]["actor"] == "claude"
