@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 import httpx
 from pydantic import BaseModel
 
+from core import agent_runner as agent_runner_mod
 from core import classifier, db, documents
 import mcp_server
 
@@ -116,8 +117,10 @@ def create_app(
     state_path: Optional[str | Path] = None,
     api_key: Optional[str] = None,
     session_cookie: Optional[str] = None,
+    agent_runner: Optional[agent_runner_mod.Runner] = None,
 ) -> FastAPI:
     _load_env_file()
+    runner = agent_runner or agent_runner_mod.Runner()
     upstream = (upstream_url or os.environ.get("ZZZMEMO_UPSTREAM") or "https://zzzmemo.fly.dev").rstrip("/")
     resolved_api_key = api_key if api_key is not None else os.environ.get("ZZZMEMO_API_KEY", "")
     resolved_cookie = session_cookie if session_cookie is not None else os.environ.get("ZZZMEMO_SESSION_COOKIE", "")
@@ -171,7 +174,24 @@ def create_app(
             "open_native": sys.platform == "darwin",
             "upstream": upstream,
             "watcher": watcher.status(),
+            "agent_run": True,
         }
+
+    # Start Claude Code on this Mac (`claude -p "/zzz auto"`, core/agent_runner.py).
+    # Any web page can send a plain POST to 127.0.0.1, so a start needs a custom
+    # header (which a page on another site cannot add without a CORS preflight,
+    # and this app answers none) and, if the browser sends one, a local Origin.
+    @app.get("/api/local/agent-run")
+    def get_agent_run():
+        return runner.status()
+
+    @app.post("/api/local/agent-run")
+    def post_agent_run(request: Request):
+        origin = request.headers.get("origin")
+        local_origin = origin is None or urllib.parse.urlparse(origin).hostname in ("127.0.0.1", "localhost")
+        if request.headers.get("x-zzzmemo-local") != "1" or not local_origin:
+            raise HTTPException(403, "start the agent from the ZzzMemo screen on this Mac")
+        return runner.start(requested_by="human")
 
     @app.get("/api/local/watcher")
     def get_watcher():

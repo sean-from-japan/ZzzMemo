@@ -427,6 +427,43 @@ async function renderToday() {
   $("tasks-count").textContent = tasks.length ? `${tasks.length}件` : "";
   const taskKind = activeKinds().find((k) => k.name === "タスク");
   $("tasks-all").href = taskKind ? `#list/${encodeURIComponent(taskKind.id)}` : "#list";
+  if (state.localCap?.agent_run) showAgentRun(await api("/api/local/agent-run").catch(() => null));
+}
+
+// Only the local app on this Mac (local_app.py) can start Claude Code; the
+// button is hidden on the hosted app. CLI: `python -m core.agent_runner`.
+const AGENT_STATES = { running: "Claudeが作業中です", done: "Claudeの作業が終わりました", failed: "Claudeの作業が途中で止まりました" };
+function showAgentRun(run) {
+  const btn = $("agent-run-start");
+  btn.hidden = false;
+  const running = run?.state === "running";
+  btn.disabled = running;
+  btn.textContent = running ? "作業中…" : "Claudeに頼む";
+  const box = $("agent-run");
+  box.hidden = !run || run.state === "idle";
+  if (box.hidden) return;
+  const at = (s) => (s ? s.slice(5, 16).replace("T", " ") : "");
+  $("agent-run-state").textContent = running
+    ? `${AGENT_STATES.running}（${at(run.started_at)}から）`
+    : `${AGENT_STATES[run.state] || run.state}（${at(run.finished_at)}）`;
+  $("agent-run-report").textContent = run.report || "";
+  clearTimeout(state.agentPoll);
+  if (running) {
+    state.agentPoll = setTimeout(async () => {
+      const next = await api("/api/local/agent-run").catch(() => null);
+      if (next?.state !== "running") { toast(AGENT_STATES[next?.state] || "終わりました"); renderToday(); }
+      else showAgentRun(next);
+    }, 5000);
+  }
+}
+
+async function startAgentRun() {
+  // the custom header tells the local app this came from its own screen
+  const res = await fetch("/api/local/agent-run", { method: "POST", headers: { "X-ZzzMemo-Local": "1" } });
+  const run = await res.json().catch(() => ({}));
+  if (!res.ok) { toast(typeof run.detail === "string" ? run.detail : `エラー（${res.status}）`); return; }
+  toast(run.already_running ? "すでに作業中です" : "Claudeに頼みました。仕分けと調べものをします");
+  showAgentRun(run);
 }
 
 function autoGrow(ta) {
@@ -1319,6 +1356,7 @@ ta.addEventListener("keydown", (e) => {
   }
 });
 $("capture").addEventListener("submit", submitCapture);
+$("agent-run-start").addEventListener("click", startAgentRun);
 $("day-prev").addEventListener("click", () => { state.day = shiftDay(state.day, -1); renderToday(); });
 $("day-next").addEventListener("click", () => { state.day = shiftDay(state.day, 1); renderToday(); });
 $("day-today").addEventListener("click", (e) => { e.preventDefault(); state.day = localDay(new Date()); renderToday(); });
