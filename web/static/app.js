@@ -441,6 +441,11 @@ async function renderToday() {
 // Only the helper on this Mac (local_app.py) can start Claude Code; the button
 // shows wherever the helper answers. CLI: `python -m core.agent_runner`.
 const AGENT_STATES = { running: "Claudeが作業中です", done: "Claudeの作業が終わりました", failed: "Claudeの作業が途中で止まりました" };
+// a refusal at Claude's usage limit (core/agent_runner.py sets reason and resets;
+// "both" when the other account's retry hit its limit too)
+const agentStateText = (run) => run?.reason === "usage_limit"
+  ? `Claudeの利用上限のため止まりました${run.both ? "（2つのアカウントとも）" : ""}${run.resets ? `。${run.resets}に戻ります` : ""}`
+  : (AGENT_STATES[run?.state] || "終わりました") + (run?.account === "fallback" ? "（もう一方のアカウントで実行）" : "");
 function showAgentRun(run) {
   const btn = $("agent-run-start");
   btn.hidden = false;
@@ -453,13 +458,13 @@ function showAgentRun(run) {
   const at = (s) => (s ? s.slice(5, 16).replace("T", " ") : "");
   $("agent-run-state").textContent = running
     ? `${AGENT_STATES.running}（${at(run.started_at)}から）`
-    : `${AGENT_STATES[run.state] || run.state}（${at(run.finished_at)}）`;
+    : `${agentStateText(run)}（${at(run.finished_at)}）`;
   $("agent-run-report").textContent = run.report || "";
   clearTimeout(state.agentPoll);
   if (running) {
     state.agentPoll = setTimeout(async () => {
       const next = await api(`${LOCAL}/api/local/agent-run`).catch(() => null);
-      if (next?.state !== "running") { toast(AGENT_STATES[next?.state] || "終わりました"); renderToday(); }
+      if (next?.state !== "running") { toast(agentStateText(next)); renderToday(); }
       else showAgentRun(next);
     }, 5000);
   }

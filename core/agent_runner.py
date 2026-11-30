@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,8 @@ PROMPT = "/zzz auto"
 # ZzzMemo through its API (a Bash call to mcp_server.py).
 DISALLOWED_TOOLS = ["Edit", "Write", "NotebookEdit"]
 TIMEOUT_SECONDS = 30 * 60
+# the other Claude account's token from `claude setup-token`, in ~/.zzzmemo_env
+FALLBACK_TOKEN_ENV = "ZZZMEMO_AGENT_FALLBACK_TOKEN"
 STATE_DIR = Path(os.environ.get("ZZZMEMO_STATE_DIR") or Path.home() / ".local" / "state" / "zzzmemo")
 # the folder Claude Code starts in (its CLAUDE.md and memory apply); home if unset
 WORKDIR = Path(os.environ.get("ZZZMEMO_AGENT_CWD") or Path.home())
@@ -61,6 +64,18 @@ def _report(stdout: str) -> tuple[str, bool]:
     except json.JSONDecodeError:
         return stdout.strip()[-4000:], True
     return str(out.get("result") or "").strip(), bool(out.get("is_error"))
+
+
+def _limit(report: str) -> Optional[dict]:
+    """Claude Code's usage-limit refusal, e.g. "You've hit your 5-hour limit ·
+    resets 4:30pm (Asia/Tokyo)", as {"reason": "usage_limit", "resets": "16:30"}."""
+    if not re.search(r"hit your .*limit", report, re.I):
+        return None
+    m = re.search(r"resets (\d{1,2})(?::(\d{2}))?\s*([ap]m)", report, re.I)
+    if not m:
+        return {"reason": "usage_limit", "resets": None}
+    hour = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "pm" else 0)
+    return {"reason": "usage_limit", "resets": f"{hour:02d}:{m.group(2) or '00'}"}
 
 
 class Runner:
@@ -112,10 +127,10 @@ class Runner:
             t.join()
         return self.status()
 
-    def _work(self, claude: str) -> None:
+    def _once(self, claude: str, env: Optional[dict] = None) -> tuple[str, bool]:
         try:
             p = self._run(command(claude), cwd=str(self.workdir), capture_output=True, text=True,
-                          timeout=TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+                          timeout=TIMEOUT_SECONDS, stdin=subprocess.DEVNULL, env=env)
             report, failed = _report(p.stdout)
             if p.returncode != 0:
                 failed = True
@@ -124,8 +139,25 @@ class Runner:
             report, failed = f"{TIMEOUT_SECONDS // 60}分で終わらなかったので止めました。", True
         except OSError as e:
             report, failed = f"claude を起動できませんでした: {e}", True
+        return report, failed
+
+    def _work(self, claude: str) -> None:
+        report, failed = self._once(claude)
+        limit = _limit(report) if failed else None
+        account = "main"
+        # The `claude` login does not follow an account switch in the desktop
+        # app, so at the usage limit the run is tried once more with the other
+        # account's long-lived token (`claude setup-token`), keeping this Mac's
+        # skills, memory and settings.
+        token = os.environ.get(FALLBACK_TOKEN_ENV, "").strip()
+        if limit and token:
+            report, failed = self._once(claude, {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token})
+            account = "fallback"
+            limit = {**limit, "both": True} if failed and _limit(report) else None
         with self._lock:
-            self.last.update(state="failed" if failed else "done", report=report, finished_at=_now())
+            self.last.update(state="failed" if failed else "done", report=report,
+                             finished_at=_now(), account=account)
+            self.last.update(limit or {})
             self._save()
 
 

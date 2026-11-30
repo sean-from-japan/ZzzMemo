@@ -112,3 +112,56 @@ def test_hosted_screen_reaches_the_helper_but_other_sites_do_not(local):
     assert "access-control-allow-origin" not in c.get("/api/local/capabilities", headers={"Origin": "https://evil.example"}).headers
     # the proxied API is not opened to the hosted origin
     assert "access-control-allow-origin" not in c.options("/api/items", headers={**evil, "Origin": hosted}).headers
+
+
+def test_usage_limit_is_recorded_with_reset_time(tmp_path, monkeypatch):
+    monkeypatch.delenv(agent_runner.FALLBACK_TOKEN_ENV, raising=False)
+    msg = "You've hit your 5-hour limit · resets 4:30pm (Asia/Tokyo) · out of usage credits"
+    r = agent_runner.Runner(run=_done(json.dumps({"result": msg, "is_error": True}), code=1),
+                            claude="c", state_dir=tmp_path, workdir=tmp_path)
+    s = r.start(wait=True)
+    assert (s["state"], s["reason"], s["resets"]) == ("failed", "usage_limit", "16:30")
+    assert agent_runner._limit("hit your weekly limit · resets 12am")["resets"] == "00:00"
+    assert agent_runner._limit("hit your limit")["resets"] is None
+    assert agent_runner._limit("some other error") is None
+
+
+LIMIT = json.dumps({"result": "You've hit your 5-hour limit · resets 4:30pm (Asia/Tokyo)", "is_error": True})
+
+
+def test_limit_retries_once_with_the_other_accounts_token(tmp_path, monkeypatch):
+    monkeypatch.setenv(agent_runner.FALLBACK_TOKEN_ENV, "tok-other")
+    seen = []
+
+    def run(cmd, env=None, **kw):
+        seen.append((env or {}).get("CLAUDE_CODE_OAUTH_TOKEN"))
+        out = LIMIT if env is None else json.dumps({"result": "報告"})
+        return subprocess.CompletedProcess(cmd, 1 if env is None else 0, out, "")
+
+    s = agent_runner.Runner(run=run, claude="c", state_dir=tmp_path, workdir=tmp_path).start(wait=True)
+    assert seen == [None, "tok-other"]
+    assert (s["state"], s["account"], s["report"]) == ("done", "fallback", "報告")
+    assert "reason" not in s
+
+
+def test_both_accounts_at_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv(agent_runner.FALLBACK_TOKEN_ENV, "tok-other")
+    r = agent_runner.Runner(run=_done(LIMIT, code=1), claude="c", state_dir=tmp_path, workdir=tmp_path)
+    s = r.start(wait=True)
+    assert (s["state"], s["reason"], s["resets"], s["both"]) == ("failed", "usage_limit", "16:30", True)
+
+
+def test_no_retry_without_a_limit_or_a_token(tmp_path, monkeypatch):
+    calls = []
+
+    def run(cmd, env=None, **kw):
+        calls.append(env)
+        return subprocess.CompletedProcess(cmd, 1, json.dumps({"result": "other", "is_error": True}), "")
+
+    monkeypatch.setenv(agent_runner.FALLBACK_TOKEN_ENV, "tok-other")
+    agent_runner.Runner(run=run, claude="c", state_dir=tmp_path, workdir=tmp_path).start(wait=True)
+    assert calls == [None]
+    monkeypatch.delenv(agent_runner.FALLBACK_TOKEN_ENV)
+    s = agent_runner.Runner(run=_done(LIMIT, code=1), claude="c", state_dir=tmp_path / "b",
+                            workdir=tmp_path).start(wait=True)
+    assert (s["account"], s.get("both")) == ("main", None)
