@@ -11,6 +11,7 @@ const state = {
   day: localDay(new Date()),
   kind: null,
   sheetItem: null,
+  localCap: null,
 };
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -118,11 +119,13 @@ async function copyText(text, msg = "パスをコピーしました") {
   }
   toast(msg);
 }
-// Where tapping an item goes: the reading screen for a file, the editor for a
-// document, else nowhere (external URL opens in a new tab via openItem).
+const canReadLocally = (item) => !!(state.localCap?.local_files && localPathOf(item));
+// Where tapping an item goes: the reading screen for a file or local path,
+// the editor for a document, else nowhere (external URL opens via openItem).
 function openHref(item) {
   if (fileOf(item)) return `#read/${item.id}`;
   if (docFieldOf(kindById(item.kind_id))) return `#doc/${item.id}`;
+  if (canReadLocally(item)) return `#read/${item.id}`;
   return null;
 }
 function openItem(item) {
@@ -225,8 +228,9 @@ function itemRow(item, { showKind = false, groupedBy = null, showBody = false, s
     .map(([k, v]) => k === groupFieldOf(kind)?.name
       ? h("span", { class: "tag plain cat" }, optionMark(groupFieldOf(kind), v), v)
       : h("span", { class: "tag plain" }, v === true ? k : `${k}：${v}`));
+  const isDoc = !!docFieldOf(kind);
   const badge = file ? fileWord(file)
-    : href ? "文書"
+    : isDoc ? "文書"
     : url ? (isDriveUrl(url) ? "Drive" : "リンク")
     : localPath ? "ローカル" : null;
   const rowActions = [...actions];
@@ -818,6 +822,11 @@ async function closeSheet(action) {
 async function renderRead(itemId) {
   const item = await api(`/api/items/${encodeURIComponent(itemId)}`);
   const file = fileOf(item);
+  const lp = localPathOf(item);
+  const localSrc = !file && canReadLocally(item)
+    ? `/api/local/file?path=${encodeURIComponent(lp)}&item_id=${encodeURIComponent(item.id)}`
+    : null;
+  const url = urlOf(item);
   $("read-back").href = state.from || "#list";
   $("read-title").textContent = item.title;
   $("read-detail").onclick = () => openSheet(item);
@@ -826,18 +835,33 @@ async function renderRead(itemId) {
   $("memo-text").value = item.body || "";
   $("memo-state").textContent = "";
   api(`/api/items/${item.id}/opened`, { method: "POST" }).catch(() => {});
+
+  const driveLink = $("read-drive");
+  driveLink.hidden = !url;
+  if (url) driveLink.href = url;
+  const showNative = !!(state.localCap?.open_native && lp);
+  $("read-open-native").hidden = !showNative;
+  $("read-reveal").hidden = !showNative;
+  $("read-open-native").onclick = () => api("/api/local/open", { method: "POST", body: { path: lp, reveal: false } });
+  $("read-reveal").onclick = () => api("/api/local/open", { method: "POST", body: { path: lp, reveal: true } });
+
   const frame = $("read-frame");
-  if (!file) {
+  const src = file ? `/files/${file}` : localSrc;
+  if (!src) {
     frame.removeAttribute("src");
+    $("read-open").hidden = true;
+    $("read-download").hidden = true;
     return toast("この項目にはファイルがありません");
   }
-  // Chrome refuses to show a PDF inside a sandboxed frame; the PDF itself
-  // cannot run page scripts, so only HTML gets the sandbox.
-  if (file.endsWith(".pdf")) frame.removeAttribute("sandbox");
+  $("read-open").hidden = false;
+  $("read-download").hidden = false;
+  const targetName = (file || lp || "").toLowerCase();
+  // Chrome refuses to show a PDF inside a sandboxed frame; media also plays best unsandboxed.
+  if (/\.(pdf|png|jpe?g|gif|webp|mp3|m4a|mp4)$/.test(targetName)) frame.removeAttribute("sandbox");
   else frame.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
-  $("read-open").href = `/files/${file}`;
-  $("read-download").href = `/files/${file}?download=1`;
-  if (frame.getAttribute("src") !== `/files/${file}`) frame.src = `/files/${file}`;
+  $("read-open").href = src;
+  $("read-download").href = file ? `/files/${file}?download=1` : `/api/local/file?path=${encodeURIComponent(lp)}&download=1`;
+  if (frame.getAttribute("src") !== src) frame.src = src;
 }
 
 function showPin(item) {
@@ -1081,6 +1105,33 @@ async function renderReview() {
         : null,
     );
   }), "まだ変更はありません");
+
+  const watcherPanel = $("local-watcher-panel");
+  if (watcherPanel) {
+    if (state.localCap?.local_files) {
+      watcherPanel.hidden = false;
+      try {
+        const w = await api("/api/local/watcher");
+        const n = (w.folders || []).length;
+        $("watcher-count").textContent = `${n}フォルダ（${w.backend}）`;
+        fill($("watcher-events"), (w.recent_events || []).map((ev) => h("li", { class: "row" },
+          h("div", { class: "main" },
+            h("span", { class: "title" }, ev.title || ev.path || ev.status),
+            h("div", { class: "sub" },
+              h("span", { class: ev.status === "error" ? "tag warn" : "tag plain" }, ev.status),
+              ev.category ? h("span", { class: "tag" }, ev.category) : null,
+              ev.storage ? h("span", { class: "tag plain" }, ev.storage) : null,
+              ev.at ? ev.at.slice(5, 16).replace("T", " ") : null,
+              ev.error || null),
+          ),
+        )), "最近の自動処理はありません");
+      } catch {
+        watcherPanel.hidden = true;
+      }
+    } else {
+      watcherPanel.hidden = true;
+    }
+  }
   refreshBadge();
 }
 
@@ -1148,6 +1199,9 @@ async function reload() {
   const btn = $("reload");
   btn.classList.add("spin");
   try {
+    if (state.localCap?.local_files) {
+      await api("/api/local/scan", { method: "POST", body: { all_folders: false, dry_run: false } }).catch(() => {});
+    }
     await loadKinds();
     if (currentTab() === "read") $("read-frame").removeAttribute("src");
     await showTab();
@@ -1237,6 +1291,12 @@ document.addEventListener("drop", (e) => {
   uploadFiles([...e.dataTransfer.files]);
 });
 
+$("watcher-scan").addEventListener("click", async () => {
+  toast("対象フォルダを確認しています…");
+  const r = await api("/api/local/scan", { method: "POST", body: { all_folders: false, dry_run: false } });
+  toast(`追加 ${r.added.length}件・更新 ${r.updated.length}件`);
+  renderReview();
+});
 $("reload").addEventListener("click", reload);
 $("read-reload").addEventListener("click", reload);
 $("read-pin").addEventListener("click", togglePin);
@@ -1275,7 +1335,11 @@ document.addEventListener("keydown", (e) => {
 });
 
 (async () => {
-  await loadKinds();
+  const [, cap] = await Promise.all([
+    loadKinds(),
+    fetch("/api/local/capabilities").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+  ]);
+  state.localCap = cap;
   await showTab();
   refreshBadge();
   if (currentTab() === "today" && matchMedia("(pointer:fine)").matches) ta.focus();

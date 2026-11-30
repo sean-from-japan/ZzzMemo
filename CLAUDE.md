@@ -18,7 +18,9 @@ ZzzMemo は、人が1行ずつ書き、AIエージェントが後から仕分け
 | `web/routers/api.py` | REST API と、本人／エージェントで許す操作の区別 |
 | `web/static/` | `index.html`（CSS込み）、`app.js`、`manifest.json`、`sw.js`（キャッシュしない）、`slide_paging.js`（資料のHTMLに埋め込むスライド送り）、`page_storage.js`（資料のHTMLの先頭に埋め込む `localStorage` の代わり） |
 | `core/documents.py` | Word・Markdown・テキストのファイルを読むページにする。アプリで書いた文書（Markdown）をページとWordのファイルにする |
-| `mcp_server.py` | エージェント用のツール群（`get_today`, `ack_item`, `snooze_item`, `add_file`, `add_external_file`, `sync_folder` 等。`sync_folder` の記録は `~/.local/state/zzzmemo/sync.json`）。引数なしでMCPサーバー、`call <tool> '<json>'` でCLI |
+| `core/classifier.py` | ルールファイル（`~/.config/zzzmemo/rules.json`）に基づく承認なし自動分類・保管先判定（ZzzMemo / Google Drive / ローカル）と `watchdog` フォルダ監視、許可ルート検証 |
+| `local_app.py` | Mac 用ローカルプロキシサーバー（`127.0.0.1:5002`）。上流（本番または `dev.py`）へ API を中継しつつ、許可ルート内のローカルファイルを直接読む画面へ配信し、自動監視を動かす |
+| `mcp_server.py` | エージェント用のツール群（`get_today`, `ack_item`, `snooze_item`, `add_file`, `add_external_file`, `sync_folder`, `classify_file`, `scan_watched_folders` 等。`sync_folder` の記録は `~/.local/state/zzzmemo/sync.json`）。引数なしでMCPサーバー、`call <tool> '<json>'` でCLI |
 | `migrate_v1.py` | 第1版の表から一度だけ移す（本番では2026-11-19に実行済み） |
 | `tests/` | `python -m pytest tests` |
 
@@ -27,6 +29,7 @@ ZzzMemo は、人が1行ずつ書き、AIエージェントが後から仕分け
 ```bash
 python dev.py pull               # 本番のDBとファイルの写しを ~/.cache/zzzmemo-dev に取る
 python dev.py                    # 写しで http://localhost:5001 を起動（loopback ではログイン不要）
+python local_app.py              # Mac ローカルプロキシ（http://127.0.0.1:5002 -> 本番、ローカル閲覧＋自動分類監視）
 python -m pytest tests
 fly deploy --app zzzmemo
 fly logs --app zzzmemo

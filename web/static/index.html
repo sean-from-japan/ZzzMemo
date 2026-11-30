@@ -430,6 +430,14 @@ body.reading header.top{display:none}
           <div class="panel-head"><h2>最近の変更</h2></div>
           <ul class="rows" id="log"></ul>
         </div>
+        <div class="panel" id="local-watcher-panel" hidden>
+          <div class="panel-head">
+            <h2>ローカル監視（Mac）</h2>
+            <span class="count" id="watcher-count"></span>
+            <div class="tools"><button class="btn small" type="button" id="watcher-scan">今すぐスキャン</button></div>
+          </div>
+          <ul class="rows" id="watcher-events"></ul>
+        </div>
       </div>
       <footer><a href="/logout">ログアウト</a></footer>
     </div>
@@ -444,6 +452,9 @@ body.reading header.top{display:none}
         <button type="button" id="read-pin" aria-pressed="false" title="ピン留めするとホームの上に出ます">☆ ピン</button>
         <button type="button" id="read-memo" aria-pressed="false">メモ</button>
         <button type="button" id="read-detail">詳細</button>
+        <a id="read-drive" target="_blank" rel="noopener noreferrer" hidden>Drive</a>
+        <button type="button" id="read-open-native" hidden title="Mac の既定アプリで開きます">Macで開く</button>
+        <button type="button" id="read-reveal" hidden title="Finder で表示します">Finder</button>
         <a id="read-open" target="_blank" rel="noopener">別のタブで開く</a>
         <a id="read-download">ダウンロード</a>
       </span>

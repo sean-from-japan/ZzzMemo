@@ -735,6 +735,33 @@ def undo_change(log_id: int) -> str:
     return _out(_req("POST", f"/api/log/{log_id}/undo"))
 
 
+@tool
+def classify_file(path: str, apply: bool = False, rules_path: Optional[str] = None) -> str:
+    """Classify a local file using the auto-classification rules (JSON) and
+    optionally file/update it in ZzzMemo without approval when apply=true."""
+    from core import classifier
+
+    rules = classifier.load_rules(rules_path)
+    if not apply:
+        return _out(classifier.classify_path(path, rules=rules))
+    client = classifier.HttpApiClient(base_url=BASE_URL, api_key=API_KEY, actor=ACTOR)
+    return _out(classifier.apply_classification(path, rules=rules, api_client=client))
+
+
+@tool
+def scan_watched_folders(rules_path: Optional[str] = None, dry_run: bool = False,
+                         all_folders: bool = True) -> str:
+    """Scan watched folders in the rules file and apply automatic
+    classification (or preview with dry_run=true)."""
+    from core import classifier
+
+    rules = classifier.load_rules(rules_path)
+    client = classifier.HttpApiClient(base_url=BASE_URL, api_key=API_KEY, actor=ACTOR)
+    return _out(classifier.scan_folders(
+        rules=rules, api_client=client, only_sync_on_start=not all_folders, dry_run=dry_run
+    ))
+
+
 # ── entry point ───────────────────────────────────────────────────────────────
 
 
