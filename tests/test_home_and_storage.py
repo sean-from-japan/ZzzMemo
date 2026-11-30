@@ -267,3 +267,22 @@ def test_mcp_add_external_file_drive_xattr_and_copy(client, tmp_path, monkeypatc
     res_local = json.loads(mcp_server.add_external_file(path=str(local_only), title="ローカルメモ"))
     assert res_local["item"]["fields"]["保管先"] == "ローカル"
     assert res_local["item"]["fields"]["ローカルパス"] == str(local_only)
+
+
+def test_updates_leave_out_the_folder_watchers_resyncs(client):
+    watched = client.post("/api/items", headers={"X-Actor": "auto-classifier"},
+                          json={"kind": "メモ", "title": "同期したファイル"}).json()
+    found = client.post("/api/items", headers=AGENT, json={"kind": "メモ", "title": "調べた結果"}).json()
+    ids = [i["id"] for i in client.get("/api/today").json()["updates"]]
+    assert found["id"] in ids and watched["id"] not in ids
+
+
+def test_mcp_mark_entry_review_needs_a_question_and_options(client, monkeypatch):
+    mcp_server = _patch_mcp(monkeypatch, client)
+    entry = client.post("/api/entries", json={"body": "あれ"}).json()["entries"][0]
+    with pytest.raises(ValueError):
+        mcp_server.mark_entry(entry["id"], "review")
+    out = json.loads(mcp_server.mark_entry(entry["id"], "review", question="どちらですか。",
+                                           options=[{"label": "記録だけにする"}, {"label": "あとで"}]))
+    assert out["state"] == "review" and len(out["review"]["options"]) == 2
+    assert json.loads(mcp_server.mark_entry(entry["id"], "done"))["state"] == "done"

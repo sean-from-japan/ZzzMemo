@@ -67,6 +67,11 @@ class EntryPatch(BaseModel):
     body: Optional[str] = None
     day: Optional[str] = None
     state: Optional[Literal["new", "done", "review"]] = None
+    review: Optional[dict[str, Any]] = None
+
+
+class Choice(BaseModel):
+    index: int
 
 
 class KindIn(BaseModel):
@@ -133,9 +138,17 @@ def post_entries(body: EntryIn, request: Request):
 def patch_entry(entry_id: str, body: EntryPatch, request: Request):
     actor = _actor(request)
     changes = _changes(body)
-    if set(changes) - {"state"}:
+    if set(changes) - {"state", "review"}:
         _user_only(actor)
     return _call(db.update_entry, entry_id, changes, actor)
+
+
+# Picking one of the choices an agent left works the same from the app's
+# buttons and from an agent (CLI or MCP); agents do it only when the user
+# tells them to, and the log records who chose.
+@router.post("/api/entries/{entry_id}/choice")
+def post_entry_choice(entry_id: str, body: Choice, request: Request):
+    return _call(db.choose_review, entry_id, body.index, _actor(request))
 
 
 @router.delete("/api/entries/{entry_id}")

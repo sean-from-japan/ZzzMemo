@@ -97,7 +97,10 @@ def _out(obj: Any) -> str:
 
 
 def _entry(e: dict) -> dict:
-    return {k: e[k] for k in ("id", "body", "day", "state", "created_at")}
+    out = {k: e[k] for k in ("id", "body", "day", "state", "created_at")}
+    if e.get("review"):
+        out["review"] = e["review"]
+    return out
 
 
 def _item(i: dict, kinds: Optional[dict] = None) -> dict:
@@ -253,10 +256,28 @@ def sort_entry(entry_id: str, kind: str, title: str, due: Optional[str] = None,
 
 
 @tool
-def mark_entry(entry_id: str, state: str) -> str:
+def mark_entry(entry_id: str, state: str, question: Optional[str] = None,
+               options: Optional[list] = None) -> str:
     """Set a line's state without creating an item. state: "done" (nothing to
-    file, e.g. a diary line), "review" (the user should decide), or "new"."""
-    return _out(_entry(_req("PATCH", f"/api/entries/{entry_id}", {"state": state})))
+    file, e.g. a diary line), "review" (the user should decide), or "new".
+    With "review", also give `question` (what the user must decide, naming the
+    readings) and 2-4 `options`, each {"label": button text, "kind", "title",
+    "due", "fields"} to file it as that item, or {"label"} alone to only mark
+    the line sorted. The app shows them as buttons."""
+    if state == "review" and not (question and options):
+        raise ValueError('state "review" needs a question and 2-4 options')
+    body: dict = {"state": state}
+    if question or options:
+        body["review"] = {"question": question, "options": options}
+    return _out(_entry(_req("PATCH", f"/api/entries/{entry_id}", body)))
+
+
+@tool
+def choose_review_option(entry_id: str, index: int) -> str:
+    """Carry out option `index` (0-based) of a line waiting in 判断待ち, as the
+    app's button does. Use only when the user picked that option in the chat."""
+    r = _req("POST", f"/api/entries/{entry_id}/choice", {"index": index})
+    return _out({"entry": _entry(r["entry"]), "item": _item(r["item"]) if r["item"] else None})
 
 
 @tool
@@ -294,6 +315,43 @@ def update_item(item_id: str, title: Optional[str] = None, status: Optional[str]
     if not changes:
         raise RuntimeError("nothing to change")
     return _out(_item(_req("PATCH", f"/api/items/{item_id}", changes)))
+
+
+@tool
+def start_work_session(item_id: str, folder: str, brief: str) -> str:
+    """On this Mac, start a background Claude Code session (`claude --bg`) that
+    does one task too large for a sorting run: building or fixing something in
+    `folder` (the task's topic folder). `brief` is self-contained: the goal in
+    the user's words, the files, what done looks like. The session reports back
+    into the item's body; a note with its id is added to the body now. Refused
+    while another ZzzMemo session is working in the same folder."""
+    from core import agent_runner
+
+    item = _req("GET", f"/api/items/{item_id}")
+    s = agent_runner.start_work_session(item_id, item["title"], folder, brief, os.path.abspath(__file__))
+    note = (f"【Claudeが作業中 {datetime.now().date().isoformat()}】「{item['title']}」を別のセッションで進めています"
+            f"（{s['cwd']}、id {s['id']}）。終わるとここに結果を書きます。")
+    body = (item.get("body") or "").rstrip()
+    _req("PATCH", f"/api/items/{item_id}", {"body": f"{body}\n\n{note}" if body else note})
+    return _out(s)
+
+
+@tool
+def list_work_sessions() -> str:
+    """The background sessions started for ZzzMemo tasks on this Mac, with their
+    state (working / blocked = waiting for an answer / done)."""
+    from core import agent_runner
+
+    return _out(agent_runner.work_sessions())
+
+
+@tool
+def read_work_session(session_id: str) -> str:
+    """What one of those sessions was asked (its brief) and its latest reply,
+    as the app shows them when its row is opened."""
+    from core import agent_runner
+
+    return _out(agent_runner.work_session_detail(session_id))
 
 
 @tool

@@ -1,8 +1,9 @@
 """core/agent_runner.py — start Claude Code on this Mac from the local app.
 
 The ZzzMemo button on the Mac screen (local_app.py, 127.0.0.1) calls this to
-run `claude -p "/zzz auto"`: the agent sorts new lines and does up to three
-research requests, then its report is shown in the app. Only one run at a
+run `claude -p "/zzz auto"`: the agent sorts new lines, does up to three
+research requests and starts background sessions for larger work (see the
+work-session part below), then its report is shown in the app. Only one run at a
 time. The command is fixed here; nothing from the request reaches the prompt.
 
 The production server cannot start this: Fly.io has no way into the Mac.
@@ -159,6 +160,102 @@ class Runner:
                              finished_at=_now(), account=account)
             self.last.update(limit or {})
             self._save()
+
+
+# ── work sessions ─────────────────────────────────────────────────────────────
+# A task too large for the run above (building or fixing something on this Mac)
+# gets its own background Claude Code session (`claude --bg`) in the task's
+# folder. Sessions are named "ZzzMemo: <task>" so the app can list them; the
+# desktop app does not show background sessions, so the app is where they show.
+
+WORK_PREFIX = "ZzzMemo: "
+WORK_DONE_STATES = {"done", "failed", "stopped"}
+# appended to every brief: how the session reports back and what it must not do
+WORK_TAIL = """
+
+---
+This session was started from the user's ZzzMemo task 「{title}」 (item id {item_id}).
+When the work is finished (or you are blocked), append a block starting with
+`【Claudeの作業 {day}】` to that item's body: what changed (files), how you checked
+it, and what the user still has to do or decide. Keep the existing body. Use
+`set -a; . ~/.zzzmemo_env; set +a; ZZZMEMO_ACTOR=claude PYTHONIOENCODING=utf-8 python3 {cli} call update_item '<json>'`
+(read the item first with `call list_items '{{"q": "..."}}'`). Leave the item open
+for the user to check. Do not commit, push, deploy, publish, send messages, buy,
+or change accounts; stop and write what is left instead. Reply in polite Japanese."""
+
+
+def _claude_path() -> str:
+    return shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude")
+
+
+def work_sessions(run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> list[dict]:
+    """The background sessions started for ZzzMemo tasks, newest first."""
+    try:
+        p = run([_claude_path(), "agents", "--json", "--all"], capture_output=True, text=True,
+                timeout=30, stdin=subprocess.DEVNULL)
+        rows = json.loads(p.stdout or "[]")
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+        return []
+    out = [{"id": a.get("id"), "name": a["name"][len(WORK_PREFIX):], "state": a.get("state") or a.get("status"),
+            "cwd": a.get("cwd"),
+            "started_at": datetime.fromtimestamp(a["startedAt"] / 1000).isoformat(timespec="seconds")
+            if a.get("startedAt") else None}
+           for a in rows if a.get("kind") == "background" and str(a.get("name") or "").startswith(WORK_PREFIX)]
+    return sorted(out, key=lambda a: a["started_at"] or "", reverse=True)
+
+
+def start_work_session(item_id: str, title: str, folder: str, brief: str, cli: str,
+                       run: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> dict:
+    """Start `claude --bg` in `folder` for one task; refuses a folder that already
+    has a ZzzMemo session working, so two sessions never edit the same files."""
+    where = Path(folder).expanduser().resolve()
+    if not where.is_dir() or not where.is_relative_to(Path.home()):
+        raise ValueError(f"not a folder under the home folder: {folder}")
+    if not brief.strip():
+        raise ValueError("the brief is empty")
+    busy = [s for s in work_sessions(run) if s["cwd"] == str(where) and s["state"] not in WORK_DONE_STATES]
+    if busy:
+        raise ValueError(f"「{busy[0]['name']}」 is still working in {where}")
+    prompt = brief.strip() + WORK_TAIL.format(title=title, item_id=item_id, cli=cli,
+                                              day=datetime.now().date().isoformat())
+    name = WORK_PREFIX + title[:60]
+    p = run([_claude_path(), "--bg", "-n", name, "--permission-mode", "auto", prompt],
+            cwd=str(where), capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    # prints e.g. "backgrounded · 2f502768 · ZzzMemo: …"
+    m = re.search(r"backgrounded\s*·\s*([0-9a-f]{6,})", p.stdout or "")
+    if p.returncode != 0 or not m:
+        raise RuntimeError(((p.stderr or "") + (p.stdout or "")).strip()[-500:] or "claude --bg failed")
+    return {"id": m.group(1), "name": name, "cwd": str(where)}
+
+
+def work_session_detail(sid: str, projects: Path | None = None) -> dict | None:
+    """What a work session was asked and its latest reply, read from its
+    transcript (`~/.claude/projects/<folder>/<session id>.jsonl`), so the app can
+    show them without opening a terminal. None when there is no transcript."""
+    if not re.fullmatch(r"[0-9a-f-]{6,36}", sid):
+        return None
+    files = sorted((projects or Path.home() / ".claude" / "projects").glob(f"*/{sid}*.jsonl"))
+    if not files:
+        return None
+    brief = reply = None
+    with files[0].open(encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                d = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            content = (d.get("message") or {}).get("content")
+            if d.get("isSidechain") or d.get("isMeta"):
+                continue
+            if d.get("type") == "user" and brief is None and isinstance(content, str):
+                brief = content
+            elif d.get("type") == "assistant" and isinstance(content, list):
+                text = "".join(c.get("text", "") for c in content if c.get("type") == "text").strip()
+                if text:
+                    reply = text
+    item = re.search(r"\(item id ([\w-]+)\)", brief or "")
+    return {"id": sid, "brief": (brief or "").split("\n\n---\nThis session was started from")[0].strip(),
+            "reply": reply, "item_id": item.group(1) if item else None}
 
 
 if __name__ == "__main__":

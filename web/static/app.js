@@ -195,7 +195,11 @@ async function showTab() {
   if (tab !== "read" && tab !== "doc") state.from = location.hash || "#today";
   document.body.classList.toggle("reading", tab === "read" || tab === "doc");
   document.querySelectorAll("section.view").forEach((s) => s.classList.toggle("on", s.id === tab));
-  document.querySelectorAll(".seg a").forEach((a) => a.classList.toggle("on", a.dataset.tab === tab));
+  // 資料 is the list screen of the kind that holds files, reachable in one tap
+  const files = filesKind();
+  const navTab = files && location.hash.startsWith(`#list/${encodeURIComponent(files.id)}`) ? "files"
+    : tab === "read" || tab === "doc" ? null : tab;
+  document.querySelectorAll("[data-tab]").forEach((a) => a.classList.toggle("on", a.dataset.tab === navTab));
   if (tab !== "read") $("read-frame").removeAttribute("src");
   if (tab !== "doc") { $("doc-frame").removeAttribute("src"); state.docItem = null; }
   if (tab === "read") await renderRead(location.hash.slice(6));
@@ -216,11 +220,54 @@ async function refreshBadge() {
 
 async function loadKinds() {
   state.kinds = (await api("/api/kinds")).kinds;
+  const files = filesKind();
+  $("files-tab").hidden = !files;
+  if (files) $("files-tab").href = `#list/${encodeURIComponent(files.id)}`;
 }
+const filesKind = () => activeKinds().find((k) => k.fields.some((f) => f.type === "file"));
 
 // ── item row (shared by today and list) ──────────────────────────────────────
 
-function itemRow(item, { showKind = false, groupedBy = null, showBody = false, subTags = [], actions = [] } = {}) {
+// An agent's note in the home feed: the first lines of its newest 【Claude…】
+// block (or of the whole body). The whole note opens in the reader.
+const latestNoteAt = (body) => Math.max(body.lastIndexOf("【Claude"), 0);
+const updateBody = (body) => h("div", { class: "update-body" }, body.slice(latestNoteAt(body)));
+
+// ── reader: an agent's update or a work session, read in full ───────────────
+// research notes cite their sources; the links open in a new tab
+const readerText = (text) => h("div", { class: "reader-text" }, ...text.split(/(https?:\/\/[^\s）)」』、。]+)/).map((part, i) =>
+  i % 2 ? h("a", { href: part, target: "_blank", rel: "noopener noreferrer" }, part) : part));
+function openReader({ title, meta = [], sections = [], earlier = null, actions = [] }) {
+  $("reader-title").textContent = title;
+  $("reader-meta").replaceChildren(...meta.filter(Boolean));
+  $("reader-body").replaceChildren(
+    ...sections.filter(([, text]) => text).map(([head, text]) => [head ? h("h4", {}, head) : "", readerText(text)]).flat(),
+    ...(earlier ? [h("details", {}, h("summary", {}, earlier[0]), readerText(earlier[1]))] : []));
+  $("reader-actions").replaceChildren(...actions, h("span", { class: "spacer" }),
+    h("button", { class: "btn", type: "button", onclick: () => $("reader").close() }, "閉じる"));
+  $("reader").showModal();
+  $("reader").scrollTop = 0;
+}
+
+function openUpdate(item) {
+  const body = item.body || "";
+  const at = latestNoteAt(body);
+  const kind = kindById(item.kind_id);
+  const close = (fn) => () => { $("reader").close(); fn(); };
+  openReader({
+    title: item.title,
+    meta: [kind ? h("span", { class: "tag" }, kind.name) : null, updateTag(item)],
+    sections: [[at > 0 ? "エージェントの更新" : "本文", body.slice(at) || "（本文はありません）"]],
+    earlier: at > 0 ? ["それより前の本文", body.slice(0, at).trim()] : null,
+    actions: [
+      h("button", { class: "btn primary", type: "button", onclick: close(() => ackItem(item)) }, "✓ 確認"),
+      openHref(item) || urlOf(item) ? h("button", { class: "btn", type: "button", onclick: close(() => openItem(item)) }, "資料を開く") : null,
+      h("button", { class: "btn", type: "button", onclick: close(() => openSheet(item)) }, "編集"),
+    ].filter(Boolean),
+  });
+}
+
+function itemRow(item, { showKind = false, groupedBy = null, showBody = false, subTags = [], actions = [], onOpen = openItem } = {}) {
   const kind = kindById(item.kind_id);
   const due = dueInfo(item.due);
   const done = item.status === "done";
@@ -242,13 +289,8 @@ function itemRow(item, { showKind = false, groupedBy = null, showBody = false, s
     : url ? (isDriveUrl(url) ? "Drive" : "リンク")
     : localPath ? "ローカル" : null;
   const rowActions = [...actions];
-  if (localPath && !href && !url) {
-    rowActions.push(h("button", {
-      class: "btn small", type: "button",
-      onclick: (e) => { e.stopPropagation(); copyText(localPath); },
-    }, "コピー"));
-  }
-  if (href || url) {
+  // the path can be copied from the sheet; a row only needs the way in
+  if (href || url || localPath) {
     rowActions.push(h("button", {
       class: "more", type: "button", "aria-label": "詳細", title: "詳細",
       onclick: (e) => { e.stopPropagation(); openSheet(item); },
@@ -264,10 +306,10 @@ function itemRow(item, { showKind = false, groupedBy = null, showBody = false, s
       },
     }),
     // An item with a file, document, or URL opens its screen/tab; the sheet is one tap away.
-    h("div", { class: "main open", onclick: () => openItem(item) },
+    h("div", { class: "main open", onclick: () => onOpen(item) },
       h("span", { class: "title" }, item.pinned ? h("span", { class: "pin", "aria-label": "ピン" }, "★ ") : null, item.title,
         badge ? h("span", { class: "tag kind-of" }, badge) : null),
-      showBody && item.body ? h("div", { class: "update-body" }, item.body) : null,
+      showBody && item.body ? updateBody(item.body) : null,
       h("div", { class: "sub" },
         showKind && kind ? h("span", { class: "tag" }, kind.name) : null,
         ...subTags,
@@ -298,11 +340,16 @@ function entryRow(e) {
       : h("button", { class: "btn small", type: "button", onclick: () => setEntryState(e, "new") }, "未処理に戻す"),
     h("button", { class: "btn small danger", type: "button", onclick: () => deleteEntry(e) }, "削除"),
   );
+  // the agent's question and its choices, while the line still waits
+  const r = e.state === "review" && e.review && e.review.chosen == null ? e.review : null;
   li.append(
     h("span", { class: `dot ${e.state === "new" ? "" : e.state}`, title: e.state }),
     h("div", { class: "main" },
       h("span", { class: "title" }, e.body),
       h("div", { class: "sub" }, time, stateTag),
+      r ? h("div", { class: "question" }, r.question) : null,
+      r ? h("div", { class: "choices" }, ...r.options.map((o, i) =>
+        h("button", { class: "btn small", type: "button", onclick: () => chooseOption(e, i, o) }, o.label))) : null,
       menu,
     ),
     h("button", { class: "more", type: "button", "aria-label": "操作", onclick: () => (menu.hidden = !menu.hidden) }, "⋯"),
@@ -325,6 +372,13 @@ function editEntry(li, e) {
   li.replaceChildren(h("div", { class: "edit-line" }, input,
     h("button", { class: "btn small primary", type: "button", onclick: save }, "保存")));
   input.focus();
+}
+
+async function chooseOption(e, i, o) {
+  await api(`/api/entries/${e.id}/choice`, { method: "POST", body: { index: i } });
+  toast(o.kind ? `「${o.title}」を${o.kind}に入れました。確認画面から戻せます` : "仕分け済みにしました");
+  showTab();
+  refreshBadge();
 }
 
 async function setEntryState(e, st) {
@@ -379,6 +433,7 @@ async function renderToday() {
   fill($("updates"), updates.map((i) => itemRow(i, {
     showKind: true,
     showBody: true,
+    onOpen: openUpdate,
     subTags: [updateTag(i)],
     actions: [h("button", {
       class: "btn small", type: "button",
@@ -436,6 +491,48 @@ async function renderToday() {
   const taskKind = activeKinds().find((k) => k.name === "タスク");
   $("tasks-all").href = taskKind ? `#list/${encodeURIComponent(taskKind.id)}` : "#list";
   if (state.localCap?.agent_run) showAgentRun(await api(`${LOCAL}/api/local/agent-run`).catch(() => null));
+  if (state.localCap?.work_sessions) showWorkSessions(await api(`${LOCAL}/api/local/work-sessions`).catch(() => null));
+}
+
+// Background sessions working on large tasks (`claude --bg`). The desktop app
+// does not list them; a row opens what the session was asked and its latest
+// reply (core/agent_runner.work_session_detail, CLI `read_work_session`).
+const WORK_STATES = { done: "完了", failed: "止まった", stopped: "止めた", blocked: "返事待ち" };
+const workTag = (s) => h("span", { class: s.state === "blocked" ? "tag warn" : s.state === "done" ? "tag ok" : "tag" },
+  WORK_STATES[s.state] || "作業中");
+function showWorkSessions(res) {
+  const list = (res?.sessions || []).slice(0, 5);
+  $("work-sessions").hidden = !list.length;
+  $("work-sessions").replaceChildren(...list.map((s) => h("li", { class: "row" },
+    h("div", { class: "main open", onclick: () => openWorkSession(s) },
+      h("span", { class: "title" }, s.name),
+      h("div", { class: "sub" }, workTag(s),
+        s.cwd ? h("span", {}, s.cwd.split("/").pop()) : null,
+        s.started_at ? h("span", {}, s.started_at.slice(5, 16).replace("T", " ")) : null)))));
+}
+
+async function openWorkSession(s) {
+  const d = await api(`${LOCAL}/api/local/work-sessions/${encodeURIComponent(s.id)}`).catch(() => null);
+  const close = (fn) => () => { $("reader").close(); fn(); };
+  openReader({
+    title: s.name,
+    meta: [workTag(s), s.cwd ? h("span", { class: "tag plain" }, s.cwd.split("/").pop()) : null],
+    sections: d ? [
+      [s.state === "blocked" ? "Claudeからの質問" : s.state === "done" ? "Claudeの報告" : "Claudeの最新の返事", d.reply || "（まだ返事はありません）"],
+      ["頼んだ内容", d.brief],
+    ] : [["", "このセッションの記録が見つかりませんでした"]],
+    actions: [
+      d?.item_id ? h("button", {
+        class: "btn", type: "button",
+        onclick: close(async () => openUpdate(await api(`/api/items/${d.item_id}`))),
+      }, "タスクを見る") : null,
+      // answering a question happens in a terminal; the command stays out of the way
+      h("button", {
+        class: "quiet-link", type: "button",
+        onclick: () => copyText(`claude attach ${s.id}`, "コマンドをコピーしました。ターミナルに貼ると、このセッションで返事ができます"),
+      }, "ターミナルで開くコマンドをコピー"),
+    ].filter(Boolean),
+  });
 }
 
 // Only the helper on this Mac (local_app.py) can start Claude Code; the button
@@ -475,7 +572,7 @@ async function startAgentRun() {
   const res = await fetch(`${LOCAL}/api/local/agent-run`, { method: "POST", headers: { "X-ZzzMemo-Local": "1" } });
   const run = await res.json().catch(() => ({}));
   if (!res.ok) { toast(typeof run.detail === "string" ? run.detail : `エラー（${res.status}）`); return; }
-  toast(run.already_running ? "すでに作業中です" : "Claudeに頼みました。仕分けと調べものをします");
+  toast(run.already_running ? "すでに作業中です" : "Claudeに頼みました。仕分けと調べもののあと、大きな作業は別のセッションで始めます");
   showAgentRun(run);
 }
 
@@ -1137,6 +1234,8 @@ async function renderReview() {
   const nProposed = proposed.kinds.length + changes.length;
   $("proposed-count").textContent = nProposed ? `${nProposed}件` : "";
 
+  // shown only while the agent has left lines for the user to decide
+  $("review-entries-panel").hidden = !reviewEntries.entries.length;
   fill($("review-entries"), reviewEntries.entries.map(entryRow), "ありません");
   $("review-count").textContent = reviewEntries.entries.length ? `${reviewEntries.entries.length}件` : "";
 
@@ -1377,6 +1476,7 @@ $("add-item").addEventListener("submit", addItem);
 $("show-done").addEventListener("change", renderList);
 $("sheet-kind").addEventListener("change", (e) => renderSheetFields(kindById(e.target.value), {}));
 $("sheet").addEventListener("close", () => closeSheet($("sheet").returnValue));
+$("reader-close").addEventListener("click", () => $("reader").close());
 window.addEventListener("hashchange", showTab);
 document.addEventListener("keydown", (e) => {
   // Arrow keys pressed outside the frame still turn slides

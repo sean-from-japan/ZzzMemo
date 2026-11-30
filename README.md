@@ -27,7 +27,7 @@ The first version of ZzzMemo had Gemini built in and asked for a category, due d
 | Lists | One list per kind, with an editor generated from the kind's fields. |
 | Read | Opens an item's file: a back link, the title, reload, pin, memo, details, "open in a new tab" and download, and the file below. The memo is the item's memo text, shown beside the file (below it on a phone) and saved as you type. |
 | Write | Opens an item's document in the editor: Word and PDF buttons, the text and the finished page. |
-| Review | Kinds and changes to kinds (such as more choices for a field) proposed by agents (approve or reject), lines an agent could not decide, and the change log with undo buttons. |
+| Review | Kinds and changes to kinds (such as more choices for a field) proposed by agents (approve or reject), lines an agent could not decide (the question it asks and buttons that sort the line in one tap; the section is hidden when empty), and the change log with undo buttons. |
 
 It is a PWA, so it can be added to a phone's home screen. Light and dark themes follow the system.
 
@@ -42,6 +42,7 @@ The server decides from how the request is authenticated, not from what the agen
 | Rewrite or delete a line you wrote | yes | no (403) |
 | Add a kind | yes | proposed only, until approved |
 | Approve or reject a proposal | yes | yes, when you tell it to (`decide_proposal`) |
+| Pick a choice on a line waiting for you | yes (buttons) | yes, when you tell it to (`choose_review_option`) |
 | Big card in 一覧 for a kind | yes | yes (`set_main_kind`) |
 | Change or delete a kind | yes | no (403) |
 | Undo a change | yes | yes, except changes to kinds |

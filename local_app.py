@@ -204,7 +204,22 @@ def create_app(
             "upstream": upstream,
             "watcher": watcher.status(),
             "agent_run": True,
+            "work_sessions": True,
         }
+
+    # Background sessions started for large tasks (`claude --bg`); the desktop
+    # app does not list them, so the home screen does
+    @app.get("/api/local/work-sessions")
+    def get_work_sessions():
+        return {"sessions": agent_runner_mod.work_sessions()}
+
+    # what one of them was asked and its latest reply, for reading in the app
+    @app.get("/api/local/work-sessions/{sid}")
+    def get_work_session(sid: str):
+        detail = agent_runner_mod.work_session_detail(sid)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="no record of this session")
+        return detail
 
     # Start Claude Code on this Mac (`claude -p "/zzz auto"`, core/agent_runner.py).
     # Any web page can send a plain POST to 127.0.0.1, so a start needs a custom

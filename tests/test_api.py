@@ -171,3 +171,62 @@ def test_agent_cannot_undo_kind_changes(client):
     log = client.get("/api/log").json()["log"][0]
     assert client.post(f"/api/log/{log['id']}/undo", headers=AGENT).status_code == 403
     assert client.post(f"/api/log/{log['id']}/undo").status_code == 200
+
+
+def test_review_line_offers_choices_and_a_choice_files_it(client):
+    entry = client.post("/api/entries", json={"body": "本　あれ"}).json()["entries"][0]
+    review = {"question": "買う本ですか、読んだ本のメモですか。", "options": [
+        {"label": "欲しい物：本", "kind": "欲しい物", "title": "本"},
+        {"label": "タスク：本を読む", "kind": "タスク", "title": "本を読む", "fields": {"重要度": "低"}},
+        {"label": "記録だけにする"},
+    ]}
+    r = client.patch(f"/api/entries/{entry['id']}", headers=AGENT,
+                     json={"state": "review", "review": review})
+    assert r.status_code == 200, r.text
+    listed = client.get("/api/entries?state=review").json()["entries"][0]
+    assert listed["review"]["question"] == review["question"]
+    # the user's button: files the item and sorts the line in one step
+    r = client.post(f"/api/entries/{entry['id']}/choice", json={"index": 1})
+    assert r.status_code == 200, r.text
+    assert r.json()["item"]["title"] == "本を読む"
+    assert r.json()["item"]["entry_id"] == entry["id"]
+    after = r.json()["entry"]
+    assert after["state"] == "done" and after["review"]["chosen"] == 1
+    # cannot be chosen twice
+    assert client.post(f"/api/entries/{entry['id']}/choice", json={"index": 0}).status_code == 400
+
+
+def test_review_choices_are_checked_when_left(client):
+    entry = client.post("/api/entries", json={"body": "x"}).json()["entries"][0]
+    bad = [
+        {"question": "", "options": [{"label": "a"}, {"label": "b"}]},
+        {"question": "q", "options": [{"label": "a"}]},
+        {"question": "q", "options": [{"label": "a", "kind": "タスク"}, {"label": "b"}]},
+        {"question": "q", "options": [{"label": "a", "kind": "タスク", "title": "t",
+                                       "fields": {"重要度": "最高"}}, {"label": "b"}]},
+        {"question": "q", "options": [{"label": "a", "title": "t"}, {"label": "b"}]},
+    ]
+    for review in bad:
+        r = client.patch(f"/api/entries/{entry['id']}", headers=AGENT,
+                         json={"state": "review", "review": review})
+        assert r.status_code == 400, review
+    # nor without a question at all: the review screen would show no buttons
+    for body in ({"state": "review"}, {"state": "review", "review": None}):
+        r = client.patch(f"/api/entries/{entry['id']}", headers=AGENT, json=body)
+        assert r.status_code == 400, body
+    assert client.get("/api/entries?state=review").json()["entries"] == []
+    # an agent may still not rewrite the line itself
+    assert client.patch(f"/api/entries/{entry['id']}", headers=AGENT,
+                        json={"body": "y"}).status_code == 403
+
+
+def test_review_choice_without_kind_only_sorts_and_can_be_undone(client):
+    entry = client.post("/api/entries", json={"body": "x"}).json()["entries"][0]
+    client.patch(f"/api/entries/{entry['id']}", headers=AGENT, json={"state": "review", "review": {
+        "question": "q", "options": [{"label": "メモ", "kind": "メモ", "title": "x"}, {"label": "記録だけにする"}]}})
+    r = client.post(f"/api/entries/{entry['id']}/choice", json={"index": 1})
+    assert r.json()["item"] is None and r.json()["entry"]["state"] == "done"
+    log = client.get("/api/log").json()["log"][0]
+    assert client.post(f"/api/log/{log['id']}/undo").status_code == 200
+    back = client.get("/api/entries?state=review").json()["entries"][0]
+    assert back["id"] == entry["id"] and "chosen" not in back["review"]

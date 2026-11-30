@@ -51,6 +51,8 @@ header.top .wrap{display:flex;align-items:center;gap:16px;height:56px}
 .seg a.on{background:var(--bg);color:var(--fg);box-shadow:0 1px 3px rgba(0,0,0,.12)}
 @media (max-width:420px){.brand span{display:none}.seg{margin-left:auto}.seg a{padding:6px 13px}header.top .wrap{gap:8px}}
 #reload{margin-left:-8px}
+.review-link{color:var(--faint);text-decoration:none;font-size:.8rem;white-space:nowrap;padding:6px 4px}
+.review-link.on,.review-link:hover{color:var(--fg)}
 #reload.spin{animation:spin .6s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .badge{display:inline-block;min-width:18px;padding:0 5px;margin-left:5px;border-radius:9px;background:var(--crit);color:#fff;font-size:11px;line-height:18px;vertical-align:1px;text-align:center}
@@ -105,6 +107,18 @@ details.fold[open]>summary.fold-head{border-bottom:1px solid var(--line)}
 .panel-head .today-link{font-size:.82rem;margin-right:4px}
 .agent-run{padding:10px 18px;border-bottom:1px solid var(--line);font-size:.85rem}
 .agent-run summary{cursor:pointer;color:var(--faint)}
+.work-sessions{border-bottom:1px solid var(--line)}
+.work-sessions .row{padding:8px 18px}
+/* Reader: an agent's update or a work session, opened from its home row */
+#reader .reader-wrap{padding:22px 20px 18px}
+#reader .sub{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 12px}
+#reader h4{margin:16px 0 6px;font-size:.78rem;color:var(--muted)}
+#reader h4:first-child{margin-top:0}
+.reader-text{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;font-size:.95rem}
+#reader details{margin-top:14px;font-size:.88rem;color:var(--muted)}
+#reader details summary{cursor:pointer}
+#reader .sheet-actions{margin-top:18px}
+.quiet-link{background:none;border:0;padding:4px 0;color:var(--faint);font:inherit;font-size:.8rem;cursor:pointer;text-decoration:underline}
 .agent-run-report{margin-top:8px;white-space:pre-wrap;line-height:1.6;max-height:50vh;overflow:auto}
 
 ul.rows{list-style:none;margin:0;padding:0}
@@ -233,6 +247,8 @@ ul.rows{list-style:none;margin:0;padding:0}
 .card .name{font-weight:700;font-size:1.02rem}
 .card .fields{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .card .actions{display:flex;gap:8px;margin-top:12px}
+.row .question{margin-top:6px;font-size:.88rem;line-height:1.5}
+.row .choices{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 footer{padding:8px 0 40px;font-size:.82rem;color:var(--faint);display:flex;gap:18px}
 footer a{color:var(--faint)}
 
@@ -302,10 +318,11 @@ body.reading header.top{display:none}
 <header class="top"><div class="wrap">
   <a class="brand" href="#today"><i aria-hidden="true"></i><span>ZzzMemo</span></a>
   <nav class="seg" aria-label="画面">
-    <a href="#today" data-tab="today">今日</a>
+    <a href="#today" data-tab="today">ホーム</a>
+    <a href="#list" data-tab="files" id="files-tab" hidden>資料</a>
     <a href="#list" data-tab="list">一覧</a>
-    <a href="#review" data-tab="review">確認<span class="badge" id="review-badge"></span></a>
   </nav>
+  <a href="#review" class="review-link" data-tab="review" aria-label="確認" title="確認（エージェントの提案・判断待ち・変更の記録）">確認<span class="badge" id="review-badge"></span></a>
   <button type="button" class="icon-btn" id="reload" aria-label="再読み込み" title="再読み込み">↻</button>
 </div></header>
 
@@ -326,6 +343,7 @@ body.reading header.top{display:none}
           <div class="panel-head"><h2>エージェントの更新・調査結果</h2><span class="count" id="updates-count"></span>
             <div class="tools"><button type="button" class="btn small" id="agent-run-start" hidden>Claudeに頼む</button></div></div>
           <details class="agent-run" id="agent-run" hidden><summary id="agent-run-state"></summary><div class="agent-run-report" id="agent-run-report"></div></details>
+          <ul class="rows work-sessions" id="work-sessions" hidden></ul>
           <ul class="rows" id="updates"></ul>
         </div>
         <div class="panel" id="reading-panel" hidden>
@@ -427,7 +445,7 @@ body.reading header.top{display:none}
           <div class="panel-head"><h2>種類の提案</h2><span class="count" id="proposed-count"></span></div>
           <div id="proposed"></div>
         </div>
-        <div class="panel">
+        <div class="panel" id="review-entries-panel" hidden>
           <div class="panel-head"><h2>判断を求めているメモ</h2><span class="count" id="review-count"></span></div>
           <ul class="rows" id="review-entries"></ul>
         </div>
@@ -520,6 +538,15 @@ body.reading header.top{display:none}
       <button class="btn danger" value="trash" id="sheet-trash">ゴミ箱へ</button>
     </div>
   </form>
+</dialog>
+
+<dialog id="reader">
+  <div class="reader-wrap">
+    <div class="sheet-head"><h3 id="reader-title"></h3><button class="icon-btn" type="button" id="reader-close" aria-label="閉じる">✕</button></div>
+    <div class="sub" id="reader-meta"></div>
+    <div id="reader-body"></div>
+    <div class="sheet-actions" id="reader-actions"></div>
+  </div>
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>

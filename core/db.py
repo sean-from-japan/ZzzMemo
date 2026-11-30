@@ -128,7 +128,7 @@ DEFAULT_KINDS = [
     ("チェックリスト", []),
 ]
 
-_JSON_COLS = {"fields", "proposed_fields"}
+_JSON_COLS = {"fields", "proposed_fields", "review"}
 # Columns added after the first release. Rows in older log entries lack them,
 # so undo fills these defaults in before comparing or restoring.
 _ADDED_COLS = {
@@ -142,6 +142,9 @@ _ADDED_COLS = {
         "snooze_until": ("TEXT", None),
     },
     "kinds": {"proposed_fields": ("TEXT", None), "main": ("INTEGER NOT NULL DEFAULT 0", 0)},
+    # review: when an agent leaves a line for the user to decide, the question
+    # and the choices it offers; `chosen` is added once the user picks one
+    "entries": {"review": ("TEXT", None)},
 }
 _TABLES = {"entries", "kinds", "items"}
 
@@ -296,10 +299,60 @@ def update_entry(entry_id: str, changes: dict, actor: str) -> dict:
     if "day" in changes:
         _check_day(changes["day"])
     with _tx() as conn:
+        # a line left for the user carries the question and its choices, or the
+        # review screen would show it with nothing to press
+        if changes.get("state") == "review" and changes.get("review") is None:
+            raise Invalid("state review needs a review: a question and 2 to 4 options")
+        if changes.get("review") is not None:
+            changes = {**changes, "review": _check_review(conn, changes["review"])}
         before = _get(conn, "entries", entry_id)
         after = {**before, **changes}
         _write(conn, actor, "entries", "update", before, after)
     return after
+
+
+def _check_review(conn, r) -> dict:
+    """A question and 2-4 choices. A choice with `kind` files the line as an
+    item of that kind; one without only marks the line sorted."""
+    if not isinstance(r, dict) or not str(r.get("question") or "").strip():
+        raise Invalid("review needs a question")
+    opts = r.get("options")
+    if not isinstance(opts, list) or not 2 <= len(opts) <= 4:
+        raise Invalid("review needs 2 to 4 options")
+    out = []
+    for o in opts:
+        if not isinstance(o, dict) or not str(o.get("label") or "").strip():
+            raise Invalid("each option needs a label")
+        if set(o) - {"label", "kind", "title", "due", "fields", "body"}:
+            raise Invalid(f"unknown keys in option: {sorted(set(o) - {'label', 'kind', 'title', 'due', 'fields', 'body'})}")
+        if o.get("kind"):
+            if not str(o.get("title") or "").strip():
+                raise Invalid("an option that files an item needs a title")
+            _check_values(_resolve_kind(conn, o["kind"]), o.get("fields") or {})
+            _check_due(o.get("due"))
+        elif set(o) - {"label"}:
+            raise Invalid("an option without a kind takes only a label")
+        out.append(o)
+    return {"question": r["question"].strip(), "options": out}
+
+
+def choose_review(entry_id: str, index: int, actor: str) -> dict:
+    """Carry out one of the choices an agent left on a line: file the item it
+    describes (if any) and mark the line sorted, in one transaction."""
+    with _tx() as conn:
+        before = _get(conn, "entries", entry_id)
+        r = before.get("review")
+        if before["state"] != "review" or not r:
+            raise Invalid("this line is not waiting for a decision")
+        if not 0 <= index < len(r["options"]):
+            raise Invalid("no such option")
+        o = r["options"][index]
+        item = None
+        if o.get("kind"):
+            item = _add_item(conn, {**o, "entry_id": entry_id}, actor)
+        after = {**before, "state": "done", "review": {**r, "chosen": index}}
+        _write(conn, actor, "entries", "update", before, after)
+    return {"entry": after, "item": item}
 
 
 def delete_entry(entry_id: str, actor: str) -> None:
@@ -516,26 +569,30 @@ def _check_time(s: str | None) -> None:
 
 
 def add_item(data: dict, actor: str) -> dict:
+    with _tx() as conn:
+        return _add_item(conn, data, actor)
+
+
+def _add_item(conn, data: dict, actor: str) -> dict:
     title = (data.get("title") or "").strip()
     if not title:
         raise Invalid("title is empty")
     values = data.get("fields") or {}
     _check_due(data.get("due"))
     _check_time(data.get("file_at"))
-    with _tx() as conn:
-        kind = _resolve_kind(conn, data.get("kind") or "")
-        _check_values(kind, values)
-        if data.get("entry_id"):
-            _get(conn, "entries", data["entry_id"])
-        now = _now()
-        it = {"id": str(uuid.uuid4()), "kind_id": kind["id"], "title": title,
-              "body": data.get("body") or "", "fields": values, "status": "open",
-              "due": data.get("due"), "entry_id": data.get("entry_id"),
-              "created_at": now, "updated_at": now, "completed_at": None, "pinned": 0,
-              "file_at": data.get("file_at"),
-              "agent_updated_at": now if actor not in ("human", "system") else None,
-              "ack_at": None, "snooze_until": None}
-        _write(conn, actor, "items", "create", None, it)
+    kind = _resolve_kind(conn, data.get("kind") or "")
+    _check_values(kind, values)
+    if data.get("entry_id"):
+        _get(conn, "entries", data["entry_id"])
+    now = _now()
+    it = {"id": str(uuid.uuid4()), "kind_id": kind["id"], "title": title,
+          "body": data.get("body") or "", "fields": values, "status": "open",
+          "due": data.get("due"), "entry_id": data.get("entry_id"),
+          "created_at": now, "updated_at": now, "completed_at": None, "pinned": 0,
+          "file_at": data.get("file_at"),
+          "agent_updated_at": now if actor not in ("human", "system") else None,
+          "ack_at": None, "snooze_until": None}
+    _write(conn, actor, "items", "create", None, it)
     return it
 
 
@@ -747,6 +804,8 @@ def recent_agent_updates(days: int = 7, limit: int = 8) -> list[dict]:
       AND COALESCE(items.agent_updated_at, latest_agent.at) IS NOT NULL
       AND COALESCE(items.agent_updated_at, latest_agent.at) >= ?
       AND (items.ack_at IS NULL OR items.ack_at < COALESCE(items.agent_updated_at, latest_agent.at))
+      -- the folder watcher's routine re-syncs are not news; new files show under 資料
+      AND COALESCE(latest_agent.actor, '') != 'auto-classifier'
     ORDER BY eff_agent_at DESC, items.updated_at DESC
     LIMIT ?
     """

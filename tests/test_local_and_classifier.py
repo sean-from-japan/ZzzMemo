@@ -240,7 +240,9 @@ def test_local_app_security_serving_and_proxy(upstream_app, tmp_path, monkeypatc
         # Proxy to upstream /api/today & /api/items
         today = c.get("/api/today")
         assert today.status_code == 200
-        assert len(today.json()["updates"]) == 3
+        # the watcher's files are listed under 資料, not in the agents' updates
+        assert today.json()["updates"] == []
+        assert len(c.get("/api/items", params={"status": "open"}).json()["items"]) == 3
 
 
 def test_mcp_classify_file_and_scan_watched_folders(upstream_app, tmp_path, monkeypatch):
