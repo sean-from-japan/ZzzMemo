@@ -93,3 +93,22 @@ def test_local_endpoint_refuses_cross_site_posts(local):
     assert c.post("/api/local/agent-run").status_code == 403
     assert c.post("/api/local/agent-run", headers={"X-ZzzMemo-Local": "1",
                                                    "Origin": "https://evil.example"}).status_code == 403
+
+
+def test_hosted_screen_reaches_the_helper_but_other_sites_do_not(local):
+    c, _ = local
+    hosted = "http://upstream.invalid"  # the upstream's origin is allowed by default
+    pre = c.options("/api/local/agent-run", headers={
+        "Origin": hosted, "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "x-zzzmemo-local",
+        "Access-Control-Request-Private-Network": "true"})
+    assert pre.status_code == 204
+    assert pre.headers["access-control-allow-origin"] == hosted
+    assert pre.headers["access-control-allow-private-network"] == "true"
+    assert c.get("/api/local/capabilities", headers={"Origin": hosted}).headers["access-control-allow-origin"] == hosted
+    assert c.post("/api/local/agent-run", headers={"X-ZzzMemo-Local": "1", "Origin": hosted}).status_code == 200
+    evil = {"Origin": "https://evil.example", "Access-Control-Request-Method": "POST"}
+    assert "access-control-allow-origin" not in c.options("/api/local/agent-run", headers=evil).headers
+    assert "access-control-allow-origin" not in c.get("/api/local/capabilities", headers={"Origin": "https://evil.example"}).headers
+    # the proxied API is not opened to the hosted origin
+    assert "access-control-allow-origin" not in c.options("/api/items", headers={**evil, "Origin": hosted}).headers

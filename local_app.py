@@ -157,6 +157,35 @@ def create_app(
     app = FastAPI(title="ZzzMemo Local Proxy", lifespan=lifespan)
     app.state.watcher = watcher
 
+    # The hosted screen (the upstream, and dev.py on this Mac) calls /api/local/*
+    # here at 127.0.0.1 and shows the local parts in the same screen. Only those
+    # origins get CORS answers; a page on any other site still gets none.
+    hosted_origins = {
+        o.strip().rstrip("/")
+        for o in (os.environ.get("ZZZMEMO_HOSTED_ORIGINS")
+                  or f"{upstream},http://localhost:5001,http://127.0.0.1:5001").split(",")
+        if o.strip()
+    }
+
+    @app.middleware("http")
+    async def hosted_cors(request: Request, call_next):
+        origin = request.headers.get("origin")
+        if origin not in hosted_origins or not request.url.path.startswith("/api/local/"):
+            return await call_next(request)
+        cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+        if request.method == "OPTIONS":
+            cors.update({
+                "Access-Control-Allow-Methods": "GET, POST",
+                "Access-Control-Allow-Headers": "Content-Type, X-ZzzMemo-Local",
+                "Access-Control-Max-Age": "600",
+            })
+            if request.headers.get("access-control-request-private-network"):
+                cors["Access-Control-Allow-Private-Network"] = "true"
+            return Response(status_code=204, headers=cors)
+        response = await call_next(request)
+        response.headers.update(cors)
+        return response
+
     def _resolve_allowed(path: str) -> Path:
         rules = get_rules()
         roots = classifier.allowed_roots(rules)
@@ -180,7 +209,8 @@ def create_app(
     # Start Claude Code on this Mac (`claude -p "/zzz auto"`, core/agent_runner.py).
     # Any web page can send a plain POST to 127.0.0.1, so a start needs a custom
     # header (which a page on another site cannot add without a CORS preflight,
-    # and this app answers none) and, if the browser sends one, a local Origin.
+    # answered only for the hosted screen) and, if the browser sends one, a local
+    # or hosted Origin.
     @app.get("/api/local/agent-run")
     def get_agent_run():
         return runner.status()
@@ -188,8 +218,9 @@ def create_app(
     @app.post("/api/local/agent-run")
     def post_agent_run(request: Request):
         origin = request.headers.get("origin")
-        local_origin = origin is None or urllib.parse.urlparse(origin).hostname in ("127.0.0.1", "localhost")
-        if request.headers.get("x-zzzmemo-local") != "1" or not local_origin:
+        ok_origin = (origin is None or origin in hosted_origins
+                     or urllib.parse.urlparse(origin).hostname in ("127.0.0.1", "localhost"))
+        if request.headers.get("x-zzzmemo-local") != "1" or not ok_origin:
             raise HTTPException(403, "start the agent from the ZzzMemo screen on this Mac")
         return runner.start(requested_by="human")
 

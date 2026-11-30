@@ -14,6 +14,14 @@ const state = {
   localCap: null,
 };
 
+// The Mac's local helper (local_app.py) adds local files, the folder watcher and
+// 「Claudeに頼む」 to this same screen. When the helper serves the screen, the calls
+// stay on its origin; on the hosted app they go to 127.0.0.1, tried only on a Mac.
+const HELPER = "http://127.0.0.1:5002";
+const onHelper = [HELPER, "http://localhost:5002"].includes(location.origin);
+const LOCAL = onHelper ? "" : HELPER;
+const mayHaveHelper = onHelper || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints === 0);
+
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 function h(tag, attrs = {}, ...children) {
@@ -427,11 +435,11 @@ async function renderToday() {
   $("tasks-count").textContent = tasks.length ? `${tasks.length}件` : "";
   const taskKind = activeKinds().find((k) => k.name === "タスク");
   $("tasks-all").href = taskKind ? `#list/${encodeURIComponent(taskKind.id)}` : "#list";
-  if (state.localCap?.agent_run) showAgentRun(await api("/api/local/agent-run").catch(() => null));
+  if (state.localCap?.agent_run) showAgentRun(await api(`${LOCAL}/api/local/agent-run`).catch(() => null));
 }
 
-// Only the local app on this Mac (local_app.py) can start Claude Code; the
-// button is hidden on the hosted app. CLI: `python -m core.agent_runner`.
+// Only the helper on this Mac (local_app.py) can start Claude Code; the button
+// shows wherever the helper answers. CLI: `python -m core.agent_runner`.
 const AGENT_STATES = { running: "Claudeが作業中です", done: "Claudeの作業が終わりました", failed: "Claudeの作業が途中で止まりました" };
 function showAgentRun(run) {
   const btn = $("agent-run-start");
@@ -450,7 +458,7 @@ function showAgentRun(run) {
   clearTimeout(state.agentPoll);
   if (running) {
     state.agentPoll = setTimeout(async () => {
-      const next = await api("/api/local/agent-run").catch(() => null);
+      const next = await api(`${LOCAL}/api/local/agent-run`).catch(() => null);
       if (next?.state !== "running") { toast(AGENT_STATES[next?.state] || "終わりました"); renderToday(); }
       else showAgentRun(next);
     }, 5000);
@@ -459,7 +467,7 @@ function showAgentRun(run) {
 
 async function startAgentRun() {
   // the custom header tells the local app this came from its own screen
-  const res = await fetch("/api/local/agent-run", { method: "POST", headers: { "X-ZzzMemo-Local": "1" } });
+  const res = await fetch(`${LOCAL}/api/local/agent-run`, { method: "POST", headers: { "X-ZzzMemo-Local": "1" } });
   const run = await res.json().catch(() => ({}));
   if (!res.ok) { toast(typeof run.detail === "string" ? run.detail : `エラー（${res.status}）`); return; }
   toast(run.already_running ? "すでに作業中です" : "Claudeに頼みました。仕分けと調べものをします");
@@ -861,7 +869,7 @@ async function renderRead(itemId) {
   const file = fileOf(item);
   const lp = localPathOf(item);
   const localSrc = !file && canReadLocally(item)
-    ? `/api/local/file?path=${encodeURIComponent(lp)}&item_id=${encodeURIComponent(item.id)}`
+    ? `${LOCAL}/api/local/file?path=${encodeURIComponent(lp)}&item_id=${encodeURIComponent(item.id)}`
     : null;
   const url = urlOf(item);
   $("read-back").href = state.from || "#list";
@@ -879,8 +887,8 @@ async function renderRead(itemId) {
   const showNative = !!(state.localCap?.open_native && lp);
   $("read-open-native").hidden = !showNative;
   $("read-reveal").hidden = !showNative;
-  $("read-open-native").onclick = () => api("/api/local/open", { method: "POST", body: { path: lp, reveal: false } });
-  $("read-reveal").onclick = () => api("/api/local/open", { method: "POST", body: { path: lp, reveal: true } });
+  $("read-open-native").onclick = () => api(`${LOCAL}/api/local/open`, { method: "POST", body: { path: lp, reveal: false } });
+  $("read-reveal").onclick = () => api(`${LOCAL}/api/local/open`, { method: "POST", body: { path: lp, reveal: true } });
 
   const frame = $("read-frame");
   const src = file ? `/files/${file}` : localSrc;
@@ -897,7 +905,7 @@ async function renderRead(itemId) {
   if (/\.(pdf|png|jpe?g|gif|webp|mp3|m4a|mp4)$/.test(targetName)) frame.removeAttribute("sandbox");
   else frame.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
   $("read-open").href = src;
-  $("read-download").href = file ? `/files/${file}?download=1` : `/api/local/file?path=${encodeURIComponent(lp)}&download=1`;
+  $("read-download").href = file ? `/files/${file}?download=1` : `${LOCAL}/api/local/file?path=${encodeURIComponent(lp)}&download=1`;
   if (frame.getAttribute("src") !== src) frame.src = src;
 }
 
@@ -1148,7 +1156,7 @@ async function renderReview() {
     if (state.localCap?.local_files) {
       watcherPanel.hidden = false;
       try {
-        const w = await api("/api/local/watcher");
+        const w = await api(`${LOCAL}/api/local/watcher`);
         const n = (w.folders || []).length;
         $("watcher-count").textContent = `${n}フォルダ（${w.backend}）`;
         fill($("watcher-events"), (w.recent_events || []).map((ev) => h("li", { class: "row" },
@@ -1237,7 +1245,7 @@ async function reload() {
   btn.classList.add("spin");
   try {
     if (state.localCap?.local_files) {
-      await api("/api/local/scan", { method: "POST", body: { all_folders: false, dry_run: false } }).catch(() => {});
+      await api(`${LOCAL}/api/local/scan`, { method: "POST", body: { all_folders: false, dry_run: false } }).catch(() => {});
     }
     await loadKinds();
     if (currentTab() === "read") $("read-frame").removeAttribute("src");
@@ -1330,7 +1338,7 @@ document.addEventListener("drop", (e) => {
 
 $("watcher-scan").addEventListener("click", async () => {
   toast("対象フォルダを確認しています…");
-  const r = await api("/api/local/scan", { method: "POST", body: { all_folders: false, dry_run: false } });
+  const r = await api(`${LOCAL}/api/local/scan`, { method: "POST", body: { all_folders: false, dry_run: false } });
   toast(`追加 ${r.added.length}件・更新 ${r.updated.length}件`);
   renderReview();
 });
@@ -1373,12 +1381,16 @@ document.addEventListener("keydown", (e) => {
 });
 
 (async () => {
-  const [, cap] = await Promise.all([
-    loadKinds(),
-    fetch("/api/local/capabilities").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-  ]);
-  state.localCap = cap;
+  let answered = false;
+  const probe = (mayHaveHelper
+    ? fetch(`${LOCAL}/api/local/capabilities`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
+    : Promise.resolve(null)
+  ).then((cap) => { answered = true; return (state.localCap = cap); });
+  // Wait only briefly: Chrome may first ask to allow local network access, and
+  // the screen should not wait for that answer. The local parts appear after it.
+  await Promise.all([loadKinds(), Promise.race([probe, new Promise((r) => setTimeout(r, 1500))])]);
   await showTab();
   refreshBadge();
   if (currentTab() === "today" && matchMedia("(pointer:fine)").matches) ta.focus();
+  if (!answered && (await probe)) await showTab();
 })();
