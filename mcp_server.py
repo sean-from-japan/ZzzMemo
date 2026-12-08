@@ -823,18 +823,51 @@ def scan_watched_folders(rules_path: Optional[str] = None, dry_run: bool = False
 # ── entry point ───────────────────────────────────────────────────────────────
 
 
+def _load_env_file(path: Optional[str] = None) -> None:
+    """Populate ZZZMEMO_* env vars from ~/.zzzmemo_env if not already set."""
+    global BASE_URL, API_KEY, ACTOR
+    p = os.path.expanduser(path or "~/.zzzmemo_env")
+    if os.path.isfile(p):
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                if "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key, val = key.strip(), val.strip()
+                if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                    val = val[1:-1]
+                if key and key not in os.environ:
+                    os.environ[key] = val
+    BASE_URL = os.environ.get("ZZZMEMO_BASE_URL", BASE_URL).rstrip("/")
+    API_KEY = os.environ.get("ZZZMEMO_API_KEY", API_KEY)
+    ACTOR = os.environ.get("ZZZMEMO_ACTOR", ACTOR)
+
+
 def _cli(argv: list) -> int:
+    global ACTOR
+    args_list = list(argv)
+    if len(args_list) >= 3 and args_list[1] == "--actor":
+        ACTOR = args_list[2]
+        args_list = [args_list[0], *args_list[3:]]
     by_name = {f.__name__: f for f in TOOLS}
-    if argv[1] == "list":
+    if len(args_list) < 2:
+        print("usage: mcp_server.py [--actor <name>] [list | call <tool> '<json args>']", file=sys.stderr)
+        return 2
+    if args_list[1] == "list":
         for f in TOOLS:
             print(f"{f.__name__}: {(f.__doc__ or '').strip().splitlines()[0]}")
         return 0
-    if argv[1] != "call" or len(argv) < 3 or argv[2] not in by_name:
-        print("usage: mcp_server.py [list | call <tool> '<json args>']", file=sys.stderr)
+    if args_list[1] != "call" or len(args_list) < 3 or args_list[2] not in by_name:
+        print("usage: mcp_server.py [--actor <name>] [list | call <tool> '<json args>']", file=sys.stderr)
         return 2
-    args = json.loads(argv[3]) if len(argv) > 3 else {}
+    args = json.loads(args_list[3]) if len(args_list) > 3 else {}
     try:
-        print(by_name[argv[2]](**args))
+        print(by_name[args_list[2]](**args))
     except RuntimeError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
@@ -842,6 +875,7 @@ def _cli(argv: list) -> int:
 
 
 if __name__ == "__main__":
+    _load_env_file()
     if len(sys.argv) > 1:
         sys.exit(_cli(sys.argv))
     import functools

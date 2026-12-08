@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "zzzmemo": {
-      "command": "python",
-      "args": ["<path-to-repo>/mcp_server.py"],
+      "command": ".venv/bin/python",
+      "args": ["mcp_server.py"],
       "env": {
         "ZZZMEMO_BASE_URL": "https://zzzmemo.fly.dev"
       }
