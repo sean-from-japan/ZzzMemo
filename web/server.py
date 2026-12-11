@@ -83,13 +83,17 @@ def _render_login_page(error: str = "") -> str:
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ZzzMemo — ログイン</title>
+<link rel="icon" type="image/png" href="/static/icon-192.png?v=2">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png?v=2">
 <style>
   *{{box-sizing:border-box;margin:0;padding:0}}
   body{{background:#0f0f13;color:#e2e8f0;font-family:"Segoe UI",sans-serif;
     display:flex;align-items:center;justify-content:center;min-height:100vh}}
   .card{{background:#1a1a2e;border:1px solid #2a2a3e;border-radius:16px;
     padding:40px 36px;width:100%;max-width:360px}}
-  h1{{font-size:22px;margin-bottom:28px;color:#818cf8;text-align:center}}
+  .logo{{display:block;width:64px;height:64px;border-radius:16px;margin:0 auto 14px;
+    box-shadow:0 8px 24px rgba(0,0,0,.45),0 0 0 1px rgba(127,176,255,.22)}}
+  h1{{font-size:22px;margin-bottom:24px;color:#818cf8;text-align:center}}
   label{{display:block;font-size:13px;color:#94a3b8;margin-bottom:6px}}
   input{{width:100%;background:#0f0f1a;border:1px solid #2a2a3e;color:#e2e8f0;
     border-radius:8px;padding:10px 14px;font-size:15px;margin-bottom:18px}}
@@ -111,6 +115,7 @@ def _render_login_page(error: str = "") -> str:
 </head>
 <body>
 <div class="card">
+  <img src="/static/icon-192.png?v=2" alt="" class="logo" width="64" height="64">
   <h1>ZzzMemo</h1>
   {err_html}
   {password_block}
@@ -295,6 +300,11 @@ def manifest():
     return FileResponse(
         str(_STATIC_DIR / "manifest.json"), media_type="application/manifest+json"
     )
+
+
+@app.get("/favicon.ico", response_class=FileResponse)
+def favicon():
+    return FileResponse(str(_STATIC_DIR / "favicon.ico"), media_type="image/x-icon")
 
 
 @app.get("/sw.js")
