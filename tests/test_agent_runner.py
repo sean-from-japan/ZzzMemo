@@ -14,6 +14,14 @@ from core import agent_runner
 import local_app
 
 
+@pytest.fixture(autouse=True)
+def _no_gemini(monkeypatch):
+    """Gemini is never called: at the limit the fallback reports a missing key."""
+    def refuse():
+        raise RuntimeError("no key")
+    monkeypatch.setattr(agent_runner.gemini_sorter, "sort_new_lines", refuse)
+
+
 def _done(stdout, code=0):
     return lambda cmd, **kw: subprocess.CompletedProcess(cmd, code, stdout, "")
 
@@ -149,6 +157,29 @@ def test_both_accounts_at_the_limit(tmp_path, monkeypatch):
     r = agent_runner.Runner(run=_done(LIMIT, code=1), claude="c", state_dir=tmp_path, workdir=tmp_path)
     s = r.start(wait=True)
     assert (s["state"], s["reason"], s["resets"], s["both"]) == ("failed", "usage_limit", "16:30", True)
+
+
+def test_at_the_limit_new_lines_are_sorted_with_gemini(tmp_path, monkeypatch):
+    monkeypatch.setenv(agent_runner.FALLBACK_TOKEN_ENV, "tok-other")
+    r = agent_runner.Runner(run=_done(LIMIT, code=1), claude="c", state_dir=tmp_path, workdir=tmp_path,
+                            sort_with_gemini=lambda: "Geminiで仕分け 2件")
+    s = r.start(wait=True)
+    assert (s["state"], s["account"], s["report"]) == ("done", "gemini", "Geminiで仕分け 2件")
+    assert (s["reason"], s["resets"], s["both"]) == ("usage_limit", "16:30", True)
+    # Gemini is not used when Claude ran, or failed for another reason
+    used = []
+    agent_runner.Runner(run=_done(json.dumps({"result": "other", "is_error": True}), code=1), claude="c",
+                        state_dir=tmp_path / "b", workdir=tmp_path,
+                        sort_with_gemini=lambda: used.append(1) or "").start(wait=True)
+    assert used == []
+
+
+def test_gemini_failure_keeps_the_limit_record(tmp_path, monkeypatch):
+    monkeypatch.delenv(agent_runner.FALLBACK_TOKEN_ENV, raising=False)
+    s = agent_runner.Runner(run=_done(LIMIT, code=1), claude="c", state_dir=tmp_path,
+                            workdir=tmp_path).start(wait=True)
+    assert (s["state"], s["account"], s["reason"]) == ("failed", "main", "usage_limit")
+    assert "Geminiでの仕分けもできませんでした: no key" in s["report"]
 
 
 def test_no_retry_without_a_limit_or_a_token(tmp_path, monkeypatch):

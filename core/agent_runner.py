@@ -25,6 +25,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+from core import gemini_sorter
+
 PROMPT = "/zzz auto"
 # Read-only on this Mac: the run reads files and the web, and writes only to
 # ZzzMemo through its API (a Bash call to mcp_server.py).
@@ -83,8 +85,10 @@ class Runner:
     """One run at a time; the last run's record is kept in memory and on disk."""
 
     def __init__(self, run: Optional[Callable[..., subprocess.CompletedProcess]] = None,
-                 claude: Optional[str] = None, state_dir: Path = STATE_DIR, workdir: Path = WORKDIR):
+                 claude: Optional[str] = None, state_dir: Path = STATE_DIR, workdir: Path = WORKDIR,
+                 sort_with_gemini: Optional[Callable[[], str]] = None):
         self._run = run or subprocess.run
+        self._gemini = sort_with_gemini or gemini_sorter.sort_new_lines
         self._claude = claude
         self._lock = threading.Lock()
         self._file = state_dir / "agent-run.json"
@@ -155,6 +159,15 @@ class Runner:
             report, failed = self._once(claude, {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token})
             account = "fallback"
             limit = {**limit, "both": True} if failed and _limit(report) else None
+        # Still at the limit: sort the new lines with Gemini so they do not wait
+        # (core/gemini_sorter.py). Research and work sessions wait for Claude.
+        if limit:
+            try:
+                report, failed = self._gemini(), False
+            except Exception as e:  # noqa: BLE001 - the record shows what went wrong
+                report = f"{report}\n\nGeminiでの仕分けもできませんでした: {e}"
+            else:
+                account = "gemini"
         with self._lock:
             self.last.update(state="failed" if failed else "done", report=report,
                              finished_at=_now(), account=account)
