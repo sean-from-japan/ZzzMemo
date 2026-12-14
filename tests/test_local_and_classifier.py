@@ -245,6 +245,34 @@ def test_local_app_security_serving_and_proxy(upstream_app, tmp_path, monkeypatc
         assert len(c.get("/api/items", params={"status": "open"}).json()["items"]) == 3
 
 
+def test_local_app_serves_background_media_only(upstream_app, tmp_path, monkeypatch):
+    amb = tmp_path / "ambient"
+    (amb / "media" / "photos" / "sea").mkdir(parents=True)
+    (amb / "media" / "photos" / "sea" / "a.jpg").write_bytes(b"\xff\xd8\xff" + b"0" * 100)
+    (amb / "manifest.json").write_text(json.dumps({"items": [
+        {"type": "photo", "src": "media/photos/sea/a.jpg", "theme": "sea"}]}), encoding="utf-8")
+    (amb / "secret.txt").write_text("nope", encoding="utf-8")
+    monkeypatch.setenv("ZZZMEMO_AMBIENT_DIR", str(amb))
+    app = local_app.create_app(upstream_url="http://upstream.test",
+                               upstream_transport=httpx.ASGITransport(app=upstream_app),
+                               rules_path=tmp_path / "rules.json", watch=False, state_path=tmp_path / "w.json")
+    with TestClient(app) as c:
+        assert c.get("/api/local/capabilities").json()["ambient"] is True
+        assert c.get("/api/local/ambient").json()["items"][0]["theme"] == "sea"
+        r = c.get("/api/local/ambient/media/photos/sea/a.jpg", headers={"Range": "bytes=0-2"})
+        assert r.status_code == 206 and r.content == b"\xff\xd8\xff"
+        # Nothing outside media/: the manifest's own folder, parent folders, absolute paths
+        assert c.get("/api/local/ambient/secret.txt").status_code == 404
+        assert c.get("/api/local/ambient/media/../secret.txt").status_code == 404
+        assert c.get("/api/local/ambient/media/%2e%2e/secret.txt").status_code == 404
+        assert c.get("/api/local/ambient/media/photos/missing.jpg").status_code == 404
+    monkeypatch.setenv("ZZZMEMO_AMBIENT_DIR", str(tmp_path / "none"))
+    with TestClient(local_app.create_app(upstream_url="http://upstream.test", watch=False,
+                                         rules_path=tmp_path / "rules.json", state_path=tmp_path / "w.json")) as c:
+        assert c.get("/api/local/capabilities").json()["ambient"] is False
+        assert c.get("/api/local/ambient").status_code == 404
+
+
 def test_mcp_classify_file_and_scan_watched_folders(upstream_app, tmp_path, monkeypatch):
     import mcp_server
 

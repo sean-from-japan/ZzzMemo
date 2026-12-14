@@ -194,6 +194,7 @@ async function showTab() {
   const tab = currentTab();
   if (tab !== "read" && tab !== "doc") state.from = location.hash || "#today";
   document.body.classList.toggle("reading", tab === "read" || tab === "doc");
+  ambientPlay();
   document.querySelectorAll("section.view").forEach((s) => s.classList.toggle("on", s.id === tab));
   // 資料 is the list screen of the kind that holds files, reachable in one tap
   const files = filesKind();
@@ -1488,12 +1489,115 @@ document.addEventListener("keydown", (e) => {
   if (msg) $("read-frame").contentWindow?.postMessage(msg, "*");
 });
 
+// ── background (Mac only) ──────────────────────────────────────────────────────
+// Photos and videos from a folder on this Mac, served by local_app.py, crossfade
+// behind the screens other than reading and writing.
+const amb = { order: [], i: -1, slot: 0, timer: null, barTimer: null, idleTimer: null };
+const ambOnly = () => document.documentElement.classList.contains("amb-only");
+
+async function startAmbient() {
+  const data = await api(`${LOCAL}/api/local/ambient`).catch(() => null);
+  const items = (data?.items || []).filter((it) => it.type === "photo" || it.type === "video");
+  if (!items.length) return;
+  amb.order = items.map((it) => [Math.random(), it]).sort((a, b) => a[0] - b[0]).map((x) => x[1]);
+  document.documentElement.classList.add("amb");
+  $("amb-only").hidden = false;
+  ambientStep(1);
+}
+
+function ambientStep(delta) {
+  clearTimeout(amb.timer);
+  amb.i = (amb.i + delta + amb.order.length) % amb.order.length;
+  const item = amb.order[amb.i];
+  const slots = document.querySelectorAll("#ambient .amb-slot");
+  const next = slots[1 - amb.slot];
+  const prev = slots[amb.slot];
+  next.replaceChildren();
+  const url = `${LOCAL}/api/local/ambient/${item.src.split("/").map(encodeURIComponent).join("/")}`;
+  const show = (ms) => {
+    next.classList.add("on");
+    prev.classList.remove("on");
+    amb.slot = 1 - amb.slot;
+    setTimeout(() => { if (!prev.classList.contains("on")) prev.replaceChildren(); }, 1800);
+    $("amb-title").textContent = item.label || "";
+    amb.timer = setTimeout(() => ambientStep(1), ms);
+  };
+  const skip = () => { amb.timer = setTimeout(() => ambientStep(1), 500); };
+  if (item.type === "video") {
+    const v = h("video", { muted: true, playsinline: true, loop: true, preload: "auto" });
+    v.muted = true;
+    v.addEventListener("loadeddata", () => {
+      show(Math.min(Math.max(v.duration || 0, 15), 40) * 1000);
+      ambientPlay();
+      setTimeout(ambientPlay, 1800); // some browsers refuse while it is still transparent
+    }, { once: true });
+    v.addEventListener("error", skip, { once: true });
+    v.src = url;
+    next.append(v);
+  } else {
+    const img = h("img", { alt: "", decoding: "async" });
+    img.addEventListener("load", () => show(40000), { once: true });
+    img.addEventListener("error", skip, { once: true });
+    img.src = url;
+    next.append(img);
+  }
+}
+
+// The video plays only while it can be seen (not behind reading or writing).
+function ambientPlay() {
+  const v = document.querySelector("#ambient .amb-slot.on video");
+  if (!v) return;
+  if (document.body.classList.contains("reading") || document.hidden) v.pause();
+  else v.play().catch(() => {});
+}
+
+function setAmbientOnly(on) {
+  document.documentElement.classList.toggle("amb-only", on);
+  $("amb-bar").classList.remove("shown");
+  document.body.classList.remove("idle");
+}
+
+$("amb-only").addEventListener("click", () => setAmbientOnly(true));
+$("amb-back").addEventListener("click", () => setAmbientOnly(false));
+$("amb-prev").addEventListener("click", () => ambientStep(-1));
+$("amb-next").addEventListener("click", () => ambientStep(1));
+document.addEventListener("visibilitychange", ambientPlay);
+document.addEventListener("keydown", (e) => {
+  if (!ambOnly()) return;
+  if (e.key === "Escape") setAmbientOnly(false);
+  else if (e.key === "ArrowRight") ambientStep(1);
+  else if (e.key === "ArrowLeft") ambientStep(-1);
+});
+// In 背景だけ the bar appears only with the cursor near the bottom edge; a click
+// elsewhere returns to the screen.
+document.addEventListener("mousemove", (e) => {
+  if (!ambOnly()) return;
+  document.body.classList.remove("idle");
+  clearTimeout(amb.idleTimer);
+  amb.idleTimer = setTimeout(() => document.body.classList.add("idle"), 2500);
+  const bar = $("amb-bar");
+  if (e.clientY > innerHeight * 0.8 || bar.contains(e.target)) {
+    clearTimeout(amb.barTimer);
+    bar.classList.add("shown");
+  } else if (bar.classList.contains("shown")) {
+    clearTimeout(amb.barTimer);
+    amb.barTimer = setTimeout(() => bar.classList.remove("shown"), 900);
+  }
+});
+document.addEventListener("click", (e) => {
+  if (ambOnly() && !$("amb-bar").contains(e.target) && e.target.id !== "amb-only") setAmbientOnly(false);
+});
+
 (async () => {
   let answered = false;
   const probe = (mayHaveHelper
     ? fetch(`${LOCAL}/api/local/capabilities`).then((r) => (r.ok ? r.json() : null)).catch(() => null)
     : Promise.resolve(null)
-  ).then((cap) => { answered = true; return (state.localCap = cap); });
+  ).then((cap) => {
+    answered = true;
+    if (cap?.ambient) startAmbient();
+    return (state.localCap = cap);
+  });
   // Wait only briefly: Chrome may first ask to allow local network access, and
   // the screen should not wait for that answer. The local parts appear after it.
   await Promise.all([loadKinds(), Promise.race([probe, new Promise((r) => setTimeout(r, 1500))])]);

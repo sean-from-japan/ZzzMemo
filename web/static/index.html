@@ -313,9 +313,39 @@ body.reading header.top{display:none}
 #kind-view.dropping .drop-hint{display:block;position:fixed;left:50%;top:40%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:12px 20px;border-radius:12px;z-index:30;pointer-events:none}
 
 #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 18px;border-radius:12px;font-size:.9rem;max-width:calc(100vw - 32px);display:none;z-index:50;box-shadow:var(--shadow)}
+/* Background photos and videos from a folder on the Mac (local_app.py), behind
+   the home, list and review screens. 「背景だけ」 hides the screen to show them alone. */
+#ambient{position:fixed;inset:0;z-index:-1;background:#000;display:none}
+html.amb{background:#000}
+html.amb #ambient{display:block}
+html.amb body:not(.reading){background:transparent}
+html.amb body.reading #ambient{display:none}
+#ambient .amb-slot{position:absolute;inset:0;opacity:0;transition:opacity 1.6s ease-in-out}
+#ambient .amb-slot.on{opacity:1}
+#ambient img,#ambient video{width:100%;height:100%;object-fit:cover;display:block}
+#ambient .veil{position:absolute;inset:0;background:color-mix(in srgb,var(--bg) 60%,transparent);transition:opacity .5s ease}
+html.amb body:not(.reading) .hero{background:none}
+html.amb body:not(.reading) .hero .date,html.amb body:not(.reading) .hero .hint{color:var(--fg);text-shadow:0 0 12px var(--bg),0 0 3px var(--bg)}
+html.amb body:not(.reading) .panel{background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+html.amb-only header.top,html.amb-only main{display:none}
+html.amb-only #ambient .veil{opacity:0}
+html.amb-only body.idle{cursor:none}
+#amb-bar{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:30;display:none;align-items:center;gap:2px;padding:6px 10px;border-radius:999px;background:rgba(14,16,20,.56);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);color:#fff;opacity:0;transition:opacity .35s ease;pointer-events:none}
+html.amb-only #amb-bar{display:flex}
+html.amb-only #amb-bar.shown{opacity:1;pointer-events:auto}
+#amb-bar button{background:none;border:0;color:rgba(255,255,255,.9);padding:6px 12px;border-radius:999px;cursor:pointer;font-size:.85rem;font-weight:600}
+#amb-bar button:hover{background:rgba(255,255,255,.14)}
+#amb-title{font-size:.78rem;color:rgba(255,255,255,.65);padding:0 8px;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 </style>
 </head>
 <body>
+<div id="ambient" aria-hidden="true"><div class="amb-slot"></div><div class="amb-slot"></div><div class="veil"></div></div>
+<div id="amb-bar" role="group" aria-label="背景">
+  <button type="button" id="amb-prev" title="前へ (←)">←</button>
+  <span id="amb-title"></span>
+  <button type="button" id="amb-next" title="次へ (→)">→</button>
+  <button type="button" id="amb-back" title="画面に戻る (Esc)">戻る</button>
+</div>
 <header class="top"><div class="wrap">
   <a class="brand" href="#today" aria-label="ZzzMemo"><img src="/static/icon-192.png?v=2" alt="" width="26" height="26"><span>ZzzMemo</span></a>
   <nav class="seg" aria-label="画面">
@@ -324,6 +354,7 @@ body.reading header.top{display:none}
     <a href="#list" data-tab="list">一覧</a>
   </nav>
   <a href="#review" class="review-link" data-tab="review" aria-label="確認" title="確認（エージェントの提案・判断待ち・変更の記録）">確認<span class="badge" id="review-badge"></span></a>
+  <button type="button" class="review-link" id="amb-only" hidden title="画面を隠して背景だけを出す（Escで戻る）" style="background:none;border:0;cursor:pointer">背景だけ</button>
   <button type="button" class="icon-btn" id="reload" aria-label="再読み込み" title="再読み込み">↻</button>
 </div></header>
 

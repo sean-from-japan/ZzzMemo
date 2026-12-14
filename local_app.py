@@ -125,6 +125,9 @@ def create_app(
     resolved_api_key = api_key if api_key is not None else os.environ.get("ZZZMEMO_API_KEY", "")
     resolved_cookie = session_cookie if session_cookie is not None else os.environ.get("ZZZMEMO_SESSION_COOKIE", "")
     should_watch = (os.environ.get("ZZZMEMO_WATCH", "1") != "0") if watch is None else watch
+    # Photos and videos shown behind the screen on this Mac: a folder with
+    # manifest.json ({"items": [{"type", "src", "theme", ...}]}) and media/.
+    ambient_dir = Path(os.environ.get("ZZZMEMO_AMBIENT_DIR") or Path.home() / "Documents" / "ambient").expanduser()
 
     def get_rules() -> dict[str, Any]:
         return classifier.load_rules(rules_path)
@@ -205,7 +208,24 @@ def create_app(
             "watcher": watcher.status(),
             "agent_run": True,
             "work_sessions": True,
+            "ambient": (ambient_dir / "manifest.json").is_file(),
         }
+
+    @app.get("/api/local/ambient")
+    def get_ambient():
+        manifest = ambient_dir / "manifest.json"
+        if not manifest.is_file():
+            raise HTTPException(404, "no background media")
+        return Response(manifest.read_bytes(), media_type="application/json", headers=_NO_CACHE)
+
+    # Only files under <ambient_dir>/media; FileResponse answers Range requests for video.
+    @app.get("/api/local/ambient/{path:path}")
+    def get_ambient_media(path: str):
+        media_root = (ambient_dir / "media").resolve()
+        target = (ambient_dir / path).resolve()
+        if not target.is_relative_to(media_root) or not target.is_file():
+            raise HTTPException(404, "not found")
+        return FileResponse(target, headers={"Cache-Control": "private, max-age=86400"})
 
     # Background sessions started for large tasks (`claude --bg`); the desktop
     # app does not list them, so the home screen does
