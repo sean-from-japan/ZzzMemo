@@ -2,7 +2,7 @@
 
 # ZzzMemo
 
-**A personal notebook built for AI agents.** You write one line at a time. Later, an AI agent (Claude Code, Codex, or any MCP client) reads the unsorted lines and files them as tasks, notes or wish-list items. The app itself contains no LLM.
+**A personal notebook built for AI agents.** You write one line at a time. Later, an AI agent (Claude Code, Codex, or any MCP client) reads the unsorted lines and files them as tasks, notes or wish-list items. The server contains no LLM; the optional Mac helper can call one (see [Optional Mac helper](#optional-mac-helper)).
 
 ![The Today screen: a large capture box, today's lines with their sorting state, and tasks with due dates](docs/screenshot.png)
 
@@ -49,7 +49,7 @@ The server decides from how the request is authenticated, not from what the agen
 
 ## Tools for agents
 
-`mcp_server.py` exposes 20 tools (`list_unsorted`, `sort_entry`, `mark_entry`, `propose_kind`, `propose_kind_change`, `list_proposals`, `decide_proposal`, `add_file`, `sync_folder`, `export_document`, `list_items`, `update_item`, `get_today`, `recent_changes`, `undo_change`, ...). The same tools also run as a plain command with no extra packages, which is how slash commands and Codex can use them without registering an MCP server. `sync_folder` brings the HTML and PDF files of a local folder (default `~/myLife/reports`) into 資料: new files become items, changed files replace the file of their item, deleted files mark it done, and unchanged files are skipped, so it is safe to run after every report. A page can set its 分類 with `<meta name="zzzmemo-category" content="お金">`, or stay out with `content="skip"`.
+`mcp_server.py` exposes 29 tools (`list_unsorted`, `sort_entry`, `mark_entry`, `propose_kind`, `propose_kind_change`, `list_proposals`, `decide_proposal`, `add_file`, `sync_folder`, `export_document`, `list_items`, `update_item`, `get_today`, `recent_changes`, `undo_change`, ...; `python mcp_server.py list` prints them all). The same tools also run as a plain command with no extra packages, which is how slash commands and Codex can use them without registering an MCP server. `sync_folder` brings the HTML and PDF files of a local folder (default `~/myLife/reports`) into 資料: new files become items, changed files replace the file of their item, deleted files mark it done, and unchanged files are skipped, so it is safe to run after every report. A page can set its 分類 with `<meta name="zzzmemo-category" content="お金">`, or stay out with `content="skip"`.
 
 ```bash
 python mcp_server.py list
@@ -104,6 +104,18 @@ python -m pytest tests
 
 `Dockerfile` and `fly.toml` deploy it to Fly.io with the SQLite file on a volume. `migrate_v1.py` copies data from a version 1 database once.
 
+## Optional Mac helper
+
+`python local_app.py` runs a second, local server at `http://127.0.0.1:5002`. It is separate from the main app and only for the Mac you run it on. It
+
+- passes the app's requests on to your instance and also opens local files from folders you allow,
+- files new local files by a rules file (`core/classifier.py`, no LLM),
+- starts Claude Code from a button on the home screen (`core/agent_runner.py`).
+
+Set `ZZZMEMO_UPSTREAM` to your own instance first. Without it, the helper points at the author's.
+
+**What may leave your Mac.** If Claude Code stops at its usage limit and `GEMINI_API_KEY` is set (or is in `~/.secrets.env`), the helper sends the unsorted lines to the Gemini API so they still get sorted (`core/gemini_sorter.py`). Lines containing words from a fixed list about health and passwords are not sent, but a word list cannot catch everything, and Google's free tier may use what it receives to improve its products. Without a Gemini key nothing is sent there.
+
 ## Stack
 
 FastAPI and SQLite on the server; one HTML page and one JavaScript module, with no framework or build step, on the client.
@@ -117,6 +129,12 @@ ZzzMemo/
 ├── web/routers/api.py   # REST API and who may do what
 ├── web/static/          # index.html, app.js, manifest, sw.js
 ├── mcp_server.py        # tools for agents (MCP server and CLI)
+├── core/documents.py    # Word, Markdown and text files as pages
+├── local_app.py         # optional Mac helper, with the next three
+├── core/classifier.py   # sorts new local files by rules
+├── core/agent_runner.py # starts Claude Code
+├── core/gemini_sorter.py # sorting fallback at Claude's usage limit
+├── dev.py               # runs the app on a copy of your data
 ├── migrate_v1.py        # one-time copy of version 1 data
 └── tests/
 ```
